@@ -84,7 +84,12 @@ The student plays on a board UI (a browser page, or an inline MCP App view). In 
 - event="question": the student typed a question on the board. Answer via coach_say (you may also answer in the terminal).
 - event="new_game": a new game started; greet briefly via coach_say.
 - event="takeback" / event="rewind": the student went back to try again. Encourage them briefly, and if they're retrying a mistake, give a gentle hint about what to look for (not the answer).
-The student chooses how often they hear from you (step by step, every move, mistakes only, or only when they ask); the server only sends the events they want.
+The student chooses when they hear from you, and the server only sends the events they want:
+- "step" (Step by step: my move, then theirs): a comment on the student's move before the opponent replies, then one on the opponent's reply.
+- "turn" (Once per turn: after they reply): the opponent replies at once and you comment once on both moves together.
+- "mistakes" (Only for mistakes): only mistakes and important moments.
+- "ask" (Only when I ask): only questions.
+In step, turn and mistakes, the opponent waits after a mistake so you can explain first. When a game starts, describe the current mode accurately in its own terms (e.g. for "turn": "I'll comment once your opponent has replied"), and mention they can change it under the cog, Coach comments; "step" is best for a complete beginner.
 Openings: each event includes the opening name, ECO code, whether the game is still in book, and book continuations. Name the opening when it becomes recognisable, explain its idea simply, and when the student leaves book, say so and whether it matters (at this level, sound principles matter more than memorised theory).
 coach_say messages may be read aloud to the student, so write them to be heard: plain sentences, no markdown or lists, and keep them short.
 Use coach_say's arrows/highlights to point at squares. Keep the terminal reply minimal: the student is looking at the board.`;
@@ -142,10 +147,10 @@ async function handleQuestion(text: string) {
 
 const SettingsSchema = z.object({
   coachMode: z
-    .enum(["step", "every", "mistakes", "ask"])
+    .enum(["step", "turn", "mistakes", "ask"])
     .optional()
     .describe(
-      "When the board notifies the coach: step (step by step: a comment on the student's move, then on the opponent's reply), every move, only mistakes/important moments, or only when the student asks. In step/every/mistakes the opponent waits after a mistake so the coach can explain first",
+      "When the coach hears about moves: step (a comment on the student's move before the opponent replies, then on the reply), turn (one comment per turn, after the opponent has replied), mistakes (only mistakes and important moments), or ask (only questions). In step/turn/mistakes the opponent waits after a mistake so the coach can explain first",
     ),
   level: z
     .number()

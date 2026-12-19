@@ -129,7 +129,7 @@ export class Tutor {
       const mistake = g.review
         ? BAD.includes(g.review.classification)
         : loosePieces(g.fen).some((p) => p.color === g.playerColor);
-      if (!g.isGameOver && (mode === "step" || ((mode === "every" || mode === "mistakes") && mistake))) {
+      if (!g.isGameOver && (mode === "step" || ((mode === "turn" || mode === "mistakes") && mistake))) {
         g.waiting = { reason: mistake ? "mistake" : "step", sinceCoach: g.coach.length };
         await this.refreshEval();
         g.bump();
@@ -302,7 +302,7 @@ export class Tutor {
         ...(r ? { quality: r.classification } : {}),
         ...(waiting ? { waiting: waiting.reason } : {}),
       },
-      notify: waiting !== null || mode === "every" || (mode === "mistakes" && important),
+      notify: waiting !== null || mode === "turn" || (mode === "mistakes" && important),
     };
   }
 }

@@ -1099,7 +1099,7 @@ async function playMove(move: Sq) {
   stopSpeech(); // the commentary was about the position before this move
   const before = state;
   const started = Date.now();
-  if (before.settings.coachMode === "every" || before.settings.coachMode === "step") {
+  if (before.settings.coachMode === "turn" || before.settings.coachMode === "step") {
     waitForCoach(before.coach.length + 1);
   }
   const moving = parseFen(before.fen);

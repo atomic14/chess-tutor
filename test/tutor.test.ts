@@ -57,12 +57,12 @@ test("step-by-step mode: the coach comments on each move, the opponent waits for
   assert.equal(theirs.meta.event, "opponent_move");
   assert.ok(theirs.notify, "step mode comments on the opponent's move too");
   assert.ok(tutor.game.isPlayersTurn);
-  tutor.updateSettings({ coachMode: "every" });
+  tutor.updateSettings({ coachMode: "turn" });
 });
 
-test("every-move mode: good moves get an immediate reply, mistakes make the opponent wait", async () => {
+test("once-per-turn mode: good moves get an immediate reply, mistakes make the opponent wait", async () => {
   await tutor.newGame("w");
-  tutor.updateSettings({ coachMode: "every" });
+  tutor.updateSettings({ coachMode: "turn" });
   await tutor.playerMove("e2", "e4");
   assert.equal(tutor.game.snapshot().history.length, 2);
   assert.equal(tutor.game.waiting, null);
@@ -76,7 +76,7 @@ test("every-move mode: good moves get an immediate reply, mistakes make the oppo
 
 test("taking back while the opponent waits undoes just the student's move", async () => {
   await tutor.newGame("w", BLUNDER_FEN);
-  tutor.updateSettings({ coachMode: "every" });
+  tutor.updateSettings({ coachMode: "turn" });
   await tutor.playerMove("f3", "f7");
   await tutor.takeback();
   assert.equal(tutor.game.snapshot().history.length, 0);
@@ -91,7 +91,7 @@ test("ask mode: the opponent never waits", async () => {
   await tutor.playerMove("f3", "f7");
   assert.equal(tutor.game.waiting, null);
   assert.equal(tutor.game.snapshot().history.length, 2);
-  tutor.updateSettings({ coachMode: "every" });
+  tutor.updateSettings({ coachMode: "turn" });
 });
 
 test("takeback returns to the student's turn", async () => {
@@ -115,7 +115,7 @@ test("ask mode never notifies on moves", async () => {
   tutor.updateSettings({ coachMode: "ask" });
   const ev = await tutor.playerMove("g1", "h3");
   assert.equal(ev.notify, false);
-  tutor.updateSettings({ coachMode: "every" });
+  tutor.updateSettings({ coachMode: "turn" });
 });
 
 test("strength model: low levels pick weaker moves, top levels play the best move", () => {

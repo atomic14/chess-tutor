@@ -8,7 +8,7 @@ Chess Tutor is a local [MCP](https://modelcontextprotocol.io) server. It keeps t
 
 ## Features
 
-- **A coach that's watching.** Make a move on the board and Claude sees it straight away, with Stockfish's review attached. It can coach you step by step (your move, then your opponent's), comment once per turn, speak up only for mistakes, or stay quiet until you ask.
+- **A coach that's watching.** Make a move on the board and Claude sees it straight away, with Stockfish's review attached. It can coach you step by step (your move, then your opponent's), comment once per turn after your opponent replies, speak up only for mistakes, or stay quiet until you ask.
 - **Stops you after a mistake.** Make an inaccuracy or a blunder and your opponent waits, so the coach can explain what's wrong before it's punished. Then take the move back and find a better one, or carry on.
 - **Move review.** Every move you make is graded _book / best / good / inaccuracy / mistake / blunder_ using Lichess-style win-chance loss. The grade comes with the engine's best move and how much your move cost.
 - **Hints when you hover.** Hover over a piece to see what attacks it (red) and what defends it (green), with a warning if it's hanging. Hover over anything else for a plain-English explanation: move grades, the evaluation bar, opening codes and every button.

@@ -28,11 +28,11 @@ export interface CoachMessage {
 /**
  * When the board pushes moves to Claude, and whether the opponent waits for the coach:
  *  step      the coach comments on the student's move, then (after Continue) on the opponent's reply
- *  every     one comment per turn; the opponent waits after a mistake
+ *  turn      one comment per turn, after the opponent replies; the opponent waits after a mistake
  *  mistakes  only mistakes and important moments; the opponent waits after a mistake
  *  ask       only when the student asks; the opponent never waits
  */
-export type CoachMode = "step" | "every" | "mistakes" | "ask";
+export type CoachMode = "step" | "turn" | "mistakes" | "ask";
 
 /** The opponent is holding its reply so the coach can comment first. */
 export interface Waiting {
@@ -135,7 +135,7 @@ export class Game {
   highlights: Highlight[] = [];
   coach: CoachMessage[] = [];
   settings: Settings = {
-    coachMode: "every",
+    coachMode: "turn",
     level: 2,
     showBook: true,
     showEval: false,
