@@ -144,7 +144,11 @@ let backend: Backend;
 let state: GameSnapshot | null = null;
 let selected: string | null = null;
 let busy = false;
-let awaitingCoach = 0; // coach message count we're waiting to reach
+/** Waiting for a coach message with an id above this (null: not waiting). Ids rather than a count,
+ * because the server keeps only the last 50 messages, so in a long game the count stops growing. */
+let awaitingCoach: number | null = null;
+const lastCoachId = (s: GameSnapshot) => s.coach.at(-1)?.id ?? 0;
+const coachReplied = (s: GameSnapshot, afterId: number) => lastCoachId(s) > afterId;
 let coachTimer: ReturnType<typeof setTimeout> | undefined;
 let previewArrow: Arrow | null = null; // hovering a book move
 /** Ply being browsed (0 = start position), or null when showing the live game. */
@@ -412,12 +416,12 @@ function clearBoardMarks() {
 
 const isBrowsing = () => viewPly !== null && !!state && viewPly < state.plies.length;
 
-/** Show "Coach is thinking…" until the coach panel reaches `count` messages, or give up after 90s. */
-function waitForCoach(count: number) {
-  awaitingCoach = count;
+/** Show "Coach is thinking…" until a coach message newer than `afterId` arrives, or give up after 90s. */
+function waitForCoach(afterId: number) {
+  awaitingCoach = afterId;
   clearTimeout(coachTimer);
   coachTimer = setTimeout(() => {
-    awaitingCoach = 0;
+    awaitingCoach = null;
     setThinking("");
   }, 90_000);
 }
@@ -918,6 +922,17 @@ function stopSpeech() {
   if (state) renderCoach(state);
 }
 
+/** True while a message is being read aloud, or loading to be read. */
+const isSpeaking = () => currentAudio !== null || speechQueue.length > 0 || speakingId !== null;
+
+/** Stop reading aloud; in step-by-step mode, let the opponent reply straight away rather than wait. */
+function skipSpeech() {
+  stopSpeech();
+  if (state?.waiting?.reason === "step" && coachReplied(state, state.waiting.afterCoachId) && !isBrowsing()) {
+    void continueGame();
+  }
+}
+
 async function playNext() {
   if (currentAudio || !speechQueue.length) return;
   const next = speechQueue.shift()!;
@@ -1039,13 +1054,14 @@ function renderCoach(s: GameSnapshot) {
           : "Your chess coach";
   if (sp.error) st.dataset.tip = esc(sp.error);
   else delete st.dataset.tip;
+  $("skip-speech").classList.toggle("hidden", !isSpeaking());
   const toggle = $("speak-toggle");
   toggle.textContent = s.settings.speak ? "🔊" : "🔇";
   toggle.classList.toggle("off", !s.settings.speak);
   toggle.dataset.tip = s.settings.speak ? "Mute the coach's voice" : "Read the coach's messages aloud";
   if (added) coach.scrollTop = coach.scrollHeight; // only jump when there's something new to see
-  if (awaitingCoach && s.coach.length >= awaitingCoach) awaitingCoach = 0;
-  setThinking(awaitingCoach ? "Coach is thinking" : "");
+  if (awaitingCoach !== null && coachReplied(s, awaitingCoach)) awaitingCoach = null;
+  setThinking(awaitingCoach !== null ? "Coach is thinking" : "");
 }
 
 function setThinking(text: string, dots = true) {
@@ -1100,7 +1116,7 @@ async function playMove(move: Sq) {
   const before = state;
   const started = Date.now();
   if (before.settings.coachMode === "turn" || before.settings.coachMode === "step") {
-    waitForCoach(before.coach.length + 1);
+    waitForCoach(lastCoachId(before));
   }
   const moving = parseFen(before.fen);
   const piece = moving.get(move.from);
@@ -1121,10 +1137,10 @@ async function playMove(move: Sq) {
       await sleep(lo + Math.random() * (hi - lo) - (Date.now() - started));
     }
     state = next;
-    if (next.waiting && !awaitingCoach) waitForCoach(next.waiting.sinceCoach + 1); // e.g. a mistake in "mistakes" mode
+    if (next.waiting && awaitingCoach === null) waitForCoach(next.waiting.afterCoachId); // e.g. a mistake in "mistakes" mode
     render({ animate: engineReplied ? next.lastMove : null });
   } catch (e) {
-    awaitingCoach = 0;
+    awaitingCoach = null;
     render();
     $("status").textContent = (e as Error).message;
   } finally {
@@ -1141,7 +1157,7 @@ function renderWaiting(s: GameSnapshot, thinking: boolean) {
   el.classList.toggle("hidden", !show);
   if (!show || !w) return;
   el.classList.toggle("mistake", w.reason === "mistake");
-  const arrived = s.coach.length > w.sinceCoach;
+  const arrived = coachReplied(s, w.afterCoachId);
   $("waiting-text").textContent =
     w.reason === "mistake"
       ? arrived
@@ -1160,7 +1176,7 @@ async function continueGame() {
   stopSpeech();
   const before = state;
   const started = Date.now();
-  if (before.settings.coachMode === "step") waitForCoach(before.coach.length + 1);
+  if (before.settings.coachMode === "step") waitForCoach(lastCoachId(before));
   render({ thinking: true });
   try {
     const next = await backend.continue();
@@ -1169,7 +1185,7 @@ async function continueGame() {
     state = next;
     render({ animate: next.history.length > before.history.length ? next.lastMove : null });
   } catch (e) {
-    awaitingCoach = 0;
+    awaitingCoach = null;
     render();
     $("status").textContent = (e as Error).message;
   } finally {
@@ -1188,7 +1204,7 @@ function scheduleAutoContinue() {
   clearTimeout(autoContinueTimer);
   const s = state;
   const w = s?.waiting;
-  if (!s || !w || w.reason !== "step" || s.coach.length <= w.sinceCoach || busy || isBrowsing()) return;
+  if (!s || !w || w.reason !== "step" || !coachReplied(s, w.afterCoachId) || busy || isBrowsing()) return;
   if (currentAudio || speechQueue.length || speakingId !== null) return; // called again when speech ends
   const comment = s.coach.at(-1)?.text ?? "";
   const delay = s.settings.speak ? 700 : Math.min(9000, 1200 + comment.length * 40);
@@ -1246,17 +1262,17 @@ async function main() {
   const token = new URLSearchParams(location.search).get("token");
   backend = token ? browserBackend(token) : await appBackend();
   $("new-w").onclick = () => {
-    awaitingCoach = 0;
+    awaitingCoach = null;
     viewPly = null;
     void act(() => backend.newGame("w"), { quiet: true });
   };
   $("new-b").onclick = () => {
-    awaitingCoach = 0;
+    awaitingCoach = null;
     viewPly = null;
     void act(() => backend.newGame("b"), { quiet: true });
   };
   $("takeback").onclick = () => {
-    awaitingCoach = 0;
+    awaitingCoach = null;
     viewPly = null;
     void act(() => backend.takeback(), { quiet: true });
   };
@@ -1269,14 +1285,20 @@ async function main() {
     if (viewPly === null || !state) return;
     const ply = viewPly;
     viewPly = null;
-    if (state.settings.coachMode !== "ask") waitForCoach(state.coach.length + 1);
+    if (state.settings.coachMode !== "ask") waitForCoach(lastCoachId(state));
     void act(() => backend.rewind(ply), { quiet: true });
   };
   $("continue").onclick = () => void continueGame();
+  $("skip-speech").onclick = () => skipSpeech();
   $("wait-takeback").onclick = () => $("takeback").click();
   document.addEventListener("keydown", (e) => {
     const tag = (e.target as HTMLElement).tagName;
     if (!state || tag === "INPUT" || tag === "SELECT") return;
+    if ((e.key === " " || e.key === "Escape") && isSpeaking() && !(e.key === " " && state.waiting)) {
+      e.preventDefault();
+      skipSpeech();
+      return;
+    }
     if (e.key === " " && state.waiting && !isBrowsing()) {
       e.preventDefault();
       void continueGame();
@@ -1380,10 +1402,10 @@ async function main() {
     const q = input.value.trim();
     if (!q || !state) return;
     input.value = "";
-    waitForCoach(state.coach.length + 1);
+    waitForCoach(lastCoachId(state));
     try {
       const note = await backend.ask(q, state);
-      if (!awaitingCoach) setThinking(note, false);
+      if (awaitingCoach === null) setThinking(note, false);
     } catch (err) {
       setThinking((err as Error).message, false);
     }

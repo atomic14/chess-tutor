@@ -165,3 +165,19 @@ test("rewinding to a position where the engine is to move makes it play", async 
   assert.equal(tutor.game.plyCount, 2);
   assert.ok(tutor.game.isPlayersTurn);
 });
+
+test("a long game: waiting tracks coach messages by id, past the 50 kept", async () => {
+  await tutor.newGame("w");
+  for (let i = 0; i < 60; i++) tutor.game.say(`comment ${i}`);
+  assert.equal(tutor.game.snapshot().coach.length, 50, "only the last 50 are kept");
+  tutor.updateSettings({ coachMode: "step" });
+  await tutor.playerMove("e2", "e4");
+  const waiting = tutor.game.waiting;
+  assert.ok(waiting);
+  assert.equal(waiting.afterCoachId, tutor.game.lastCoachId);
+  tutor.game.say("Nice, e4 takes the centre.");
+  const snap = tutor.game.snapshot();
+  assert.equal(snap.coach.length, 50, "the count doesn't change...");
+  assert.ok((snap.coach.at(-1)?.id ?? 0) > waiting.afterCoachId, "...but the new comment's id shows it arrived");
+  tutor.updateSettings({ coachMode: "turn" });
+});

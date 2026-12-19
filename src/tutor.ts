@@ -130,7 +130,7 @@ export class Tutor {
         ? BAD.includes(g.review.classification)
         : loosePieces(g.fen).some((p) => p.color === g.playerColor);
       if (!g.isGameOver && (mode === "step" || ((mode === "turn" || mode === "mistakes") && mistake))) {
-        g.waiting = { reason: mistake ? "mistake" : "step", sinceCoach: g.coach.length };
+        g.waiting = { reason: mistake ? "mistake" : "step", afterCoachId: g.lastCoachId };
         await this.refreshEval();
         g.bump();
         return this.moveEvent(moveNo, played, null, loosePieces(g.fen), null, wasInBook && !inBook, g.waiting);

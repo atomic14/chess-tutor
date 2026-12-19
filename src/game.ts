@@ -38,8 +38,9 @@ export type CoachMode = "step" | "turn" | "mistakes" | "ask";
 export interface Waiting {
   /** "step": step-by-step mode (the board continues by itself after the comment); "mistake": the student decides */
   reason: "step" | "mistake";
-  /** Coach messages already shown when the wait began, so the board can tell when the comment has arrived. */
-  sinceCoach: number;
+  /** Id of the latest coach message when the wait began (0 if none): a message with a higher id is the comment.
+   * (Ids, not counts: only the last 50 messages are kept, so the count stops growing in a long game.) */
+  afterCoachId: number;
 }
 
 export interface Settings {
@@ -256,6 +257,11 @@ export class Game {
 
   openingStatus(): OpeningStatus {
     return this.book.status(this.startFen, this.chess.history({ verbose: true }));
+  }
+
+  /** Id of the most recent coach message, or 0. Ids keep increasing across games. */
+  get lastCoachId() {
+    return this.nextCoachId - 1;
   }
 
   say(text: string, arrows?: Arrow[], highlights?: Highlight[]) {
