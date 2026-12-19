@@ -103,9 +103,11 @@
   .nav button { padding: 7px 11px; font-size: 13px; }
   .spacer { flex: 1; }
   .icon-btn { padding: 7px 10px; }
-  #viewing { display: flex; gap: 8px; align-items: center; width: 100%; background: var(--accent-soft); border: 1px solid rgba(227,176,75,.4); border-radius: 8px; padding: 6px 8px 6px 12px; font-size: 13px; }
-  #viewing span { flex: 1; color: var(--accent); }
-  #viewing button { padding: 5px 10px; font-size: 12.5px; }
+  .banner { display: flex; gap: 8px; align-items: center; width: 100%; background: var(--accent-soft); border: 1px solid rgba(227,176,75,.4); border-radius: 8px; padding: 6px 8px 6px 12px; font-size: 13px; }
+  .banner > span { flex: 1; color: var(--accent); }
+  .banner button { padding: 5px 10px; font-size: 12.5px; }
+  .banner.mistake { background: var(--bad-soft); border-color: rgba(232,112,94,.45); }
+  .banner.mistake > span { color: var(--bad); }
 
   /* ---- popovers ---- */
   .menu-wrap { position: relative; }
@@ -220,7 +222,12 @@
       </div>
     </div>
     <div class="toolbar">
-      <div id="viewing" class="hidden">
+      <div id="waiting" class="banner hidden">
+        <span id="waiting-text"></span>
+        <button type="button" id="wait-takeback" data-tip="Take back your move and look for a better one.">↶ Take back</button>
+        <button type="button" id="continue" class="primary" data-tip="Let your opponent reply <span class='t-muted'>(Space)</span>.">Continue ▶</button>
+      </div>
+      <div id="viewing" class="banner hidden">
         <span id="viewing-text"></span>
         <button type="button" id="play-from-here" class="primary" data-tip="Undo the moves after this position and play on from here. Good for trying a different idea after a mistake.">Play from here</button>
         <button type="button" id="back-to-game" data-tip="Return to the current position <span class='t-muted'>(End)</span>.">Back to game</button>
@@ -249,7 +256,8 @@
           </div>
           <div class="field">
             <span class="field-label">Coach comments</span>
-            <select id="coach-mode" data-tip="<b>Every move</b>: a short comment after each move.<br><b>Mistakes only</b>: speaks up for inaccuracies, blunders, threats, hanging pieces and leaving the opening book.<br><b>Only when I ask</b>: quiet unless you ask a question.">
+            <select id="coach-mode" data-tip="<b>Step by step</b>: the coach explains your move, then your opponent's reply. The best way to start.<br><b>Every move</b>: one short comment after each turn.<br><b>Mistakes only</b>: speaks up for inaccuracies, blunders, threats, hanging pieces and leaving the opening book.<br>In all three, your opponent waits after a mistake so you can take it back.<br><b>Only when I ask</b>: quiet unless you ask a question.">
+              <option value="step">Step by step (beginner)</option>
               <option value="every">Every move</option>
               <option value="mistakes">Mistakes only</option>
               <option value="ask">Only when I ask</option>

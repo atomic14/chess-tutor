@@ -36,6 +36,62 @@ test("hanging the queen is a blunder and is flagged", async () => {
   assert.equal(tutor.game.review?.classification, "blunder");
   assert.ok(ev.notify, "mistakes mode should notify on a blunder");
   assert.match(ev.text, /BLUNDER/);
+  assert.equal(tutor.game.waiting?.reason, "mistake", "the opponent waits so the coach can explain");
+  assert.doesNotMatch(ev.text, /Engine replied/);
+});
+
+const BLUNDER_FEN = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5Q2/PPPP1PPP/RNB1KBNR w KQkq - 2 3"; // Qxf7+?? loses the queen
+
+test("step-by-step mode: the coach comments on each move, the opponent waits for Continue", async () => {
+  await tutor.newGame("w");
+  tutor.updateSettings({ coachMode: "step" });
+  const mine = await tutor.playerMove("e2", "e4");
+  assert.equal(tutor.game.snapshot().history.length, 1, "the engine hasn't replied yet");
+  assert.equal(tutor.game.waiting?.reason, "step");
+  assert.ok(mine.notify);
+  assert.equal(mine.meta.waiting, "step");
+
+  const theirs = await tutor.continue();
+  assert.equal(tutor.game.snapshot().history.length, 2);
+  assert.equal(tutor.game.waiting, null);
+  assert.equal(theirs.meta.event, "opponent_move");
+  assert.ok(theirs.notify, "step mode comments on the opponent's move too");
+  assert.ok(tutor.game.isPlayersTurn);
+  tutor.updateSettings({ coachMode: "every" });
+});
+
+test("every-move mode: good moves get an immediate reply, mistakes make the opponent wait", async () => {
+  await tutor.newGame("w");
+  tutor.updateSettings({ coachMode: "every" });
+  await tutor.playerMove("e2", "e4");
+  assert.equal(tutor.game.snapshot().history.length, 2);
+  assert.equal(tutor.game.waiting, null);
+
+  await tutor.newGame("w", BLUNDER_FEN);
+  const ev = await tutor.playerMove("f3", "f7");
+  assert.equal(tutor.game.waiting?.reason, "mistake");
+  assert.equal(ev.meta.waiting, "mistake");
+  assert.equal(tutor.game.snapshot().history.length, 1);
+});
+
+test("taking back while the opponent waits undoes just the student's move", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  tutor.updateSettings({ coachMode: "every" });
+  await tutor.playerMove("f3", "f7");
+  await tutor.takeback();
+  assert.equal(tutor.game.snapshot().history.length, 0);
+  assert.equal(tutor.game.waiting, null);
+  assert.ok(tutor.game.isPlayersTurn);
+  await assert.rejects(tutor.continue(), /isn't waiting/);
+});
+
+test("ask mode: the opponent never waits", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  tutor.updateSettings({ coachMode: "ask" });
+  await tutor.playerMove("f3", "f7");
+  assert.equal(tutor.game.waiting, null);
+  assert.equal(tutor.game.snapshot().history.length, 2);
+  tutor.updateSettings({ coachMode: "every" });
 });
 
 test("takeback returns to the student's turn", async () => {

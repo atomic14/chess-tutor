@@ -78,10 +78,13 @@ The student plays on a board UI (a browser page, or an inline MCP App view). In 
   * inaccuracy/mistake/blunder: say what went wrong in plain terms (what it allows, what it leaves undefended). Don't just give the best move: offer a hint or a question first, then suggest take_back if they'd like to try again;
   * hanging pieces or a threat against the student: make sure they notice — a question like "is anything of yours under attack?" plus a highlight is better than the answer;
   * a free enemy piece: hint that there's something to win.
+- event="move" with waiting="mistake": the student's move was an inaccuracy or worse and the engine is holding its reply. Explain the problem (a hint about what it allows, not the answer) and suggest take back; the board offers Take back / Continue. Don't reveal the engine's reply.
+- event="move" with waiting="step": step-by-step mode for complete beginners. Comment on the student's move only (one or two sentences); the engine replies once your comment has been read.
+- event="opponent_move": the engine has just made its (held) reply. Explain what the opponent's move does and what the student should think about next. Keep it short.
 - event="question": the student typed a question on the board. Answer via coach_say (you may also answer in the terminal).
 - event="new_game": a new game started; greet briefly via coach_say.
 - event="takeback" / event="rewind": the student went back to try again. Encourage them briefly, and if they're retrying a mistake, give a gentle hint about what to look for (not the answer).
-The student chooses how often they hear from you (every move, mistakes only, or only when they ask); the server only sends the events they want.
+The student chooses how often they hear from you (step by step, every move, mistakes only, or only when they ask); the server only sends the events they want.
 Openings: each event includes the opening name, ECO code, whether the game is still in book, and book continuations. Name the opening when it becomes recognisable, explain its idea simply, and when the student leaves book, say so and whether it matters (at this level, sound principles matter more than memorised theory).
 coach_say messages may be read aloud to the student, so write them to be heard: plain sentences, no markdown or lists, and keep them short.
 Use coach_say's arrows/highlights to point at squares. Keep the terminal reply minimal: the student is looking at the board.`;
@@ -123,6 +126,11 @@ async function handleNewGame(color: "w" | "b", fen?: string) {
   await deliver(await tutor.newGame(color, fen));
 }
 
+async function handleContinue() {
+  speech.cancelQueued();
+  await deliver(await tutor.continue());
+}
+
 async function handleRewind(ply?: number) {
   speech.cancelQueued();
   await deliver(await (ply === undefined ? tutor.takeback() : tutor.rewind(ply)));
@@ -134,10 +142,10 @@ async function handleQuestion(text: string) {
 
 const SettingsSchema = z.object({
   coachMode: z
-    .enum(["every", "mistakes", "ask"])
+    .enum(["step", "every", "mistakes", "ask"])
     .optional()
     .describe(
-      "When the board notifies the coach: every move, only mistakes/important moments, or only when the student asks",
+      "When the board notifies the coach: step (step by step: a comment on the student's move, then on the opponent's reply), every move, only mistakes/important moments, or only when the student asks. In step/every/mistakes the opponent waits after a mistake so the coach can explain first",
     ),
   level: z
     .number()
@@ -296,6 +304,19 @@ server.registerTool(
 );
 
 server.registerTool(
+  "continue_game",
+  {
+    description:
+      "When the opponent is waiting for the coach (after a mistake, or in step-by-step mode), let it play its reply. Use this if the student says to carry on; normally they click Continue on the board.",
+    inputSchema: z.object({}),
+  },
+  async () => {
+    speech.cancelQueued();
+    return text((await tutor.continue()).text);
+  },
+);
+
+server.registerTool(
   "take_back",
   {
     description: "Take back the student's last move (and the engine's reply) so they can try again.",
@@ -392,6 +413,16 @@ registerAppTool(
   { description: "Board UI: start a new game", inputSchema: z.object({ color: z.enum(["w", "b"]) }), _meta: appOnly },
   async ({ color }) => {
     await handleNewGame(color);
+    return stateResult();
+  },
+);
+
+registerAppTool(
+  server,
+  "ui_continue",
+  { description: "Board UI: let the waiting opponent reply", inputSchema: z.object({}), _meta: appOnly },
+  async () => {
+    await handleContinue();
     return stateResult();
   },
 );
@@ -528,6 +559,10 @@ function startHttp(port: number): Promise<number> {
           const parsed = SettingsSchema.safeParse(await readJson(req));
           if (!parsed.success) return send(400, { error: "invalid settings" });
           applySettings(parsed.data);
+          return send(200, game.snapshot());
+        }
+        if (req.method === "POST" && url.pathname === "/api/continue") {
+          await handleContinue();
           return send(200, game.snapshot());
         }
         if (req.method === "POST" && url.pathname === "/api/takeback") {

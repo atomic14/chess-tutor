@@ -25,8 +25,22 @@ export interface CoachMessage {
   ply: number;
 }
 
-/** When the board pushes moves to Claude. */
-export type CoachMode = "every" | "mistakes" | "ask";
+/**
+ * When the board pushes moves to Claude, and whether the opponent waits for the coach:
+ *  step      the coach comments on the student's move, then (after Continue) on the opponent's reply
+ *  every     one comment per turn; the opponent waits after a mistake
+ *  mistakes  only mistakes and important moments; the opponent waits after a mistake
+ *  ask       only when the student asks; the opponent never waits
+ */
+export type CoachMode = "step" | "every" | "mistakes" | "ask";
+
+/** The opponent is holding its reply so the coach can comment first. */
+export interface Waiting {
+  /** "step": step-by-step mode (the board continues by itself after the comment); "mistake": the student decides */
+  reason: "step" | "mistake";
+  /** Coach messages already shown when the wait began, so the board can tell when the comment has arrived. */
+  sinceCoach: number;
+}
 
 export interface Settings {
   coachMode: CoachMode;
@@ -95,6 +109,8 @@ export interface GameSnapshot {
   startEval: string | null;
   plies: PlyInfo[];
   speech: { status: string; error: string | null };
+  /** Set while the opponent waits for the coach (the student can take back or continue). */
+  waiting: Waiting | null;
 }
 
 export const formatMoves = (sans: string[], firstMoveNumber = 1, blackFirst = false) => {
@@ -128,6 +144,7 @@ export class Game {
     speed: 1.2,
   };
   speech: GameSnapshot["speech"] = { status: "off", error: null };
+  waiting: Waiting | null = null;
   private nextCoachId = 1;
   evalText: string | null = null;
   review: MoveReview | null = null;
@@ -170,6 +187,7 @@ export class Game {
     this.chess = fen ? new Chess(fen) : new Chess();
     this.startFen = this.chess.fen();
     this.playerColor = color;
+    this.waiting = null;
     this.arrows = [];
     this.highlights = [];
     this.coach = [];
@@ -219,6 +237,7 @@ export class Game {
     }
     this.quality.length = Math.min(this.quality.length, target);
     this.lossCp.length = Math.min(this.lossCp.length, target);
+    this.waiting = null;
     const last = this.chess.history({ verbose: true }).at(-1);
     this.lastMove = last ? { from: last.from, to: last.to } : null;
     this.arrows = [];
@@ -328,6 +347,7 @@ export class Game {
       startFen: this.startFen,
       startEval: this.evalByFen.get(this.startFen) ?? null,
       speech: this.speech,
+      waiting: this.waiting,
       plies: c.history({ verbose: true }).map((m, i) => ({
         san: m.san,
         from: m.from,

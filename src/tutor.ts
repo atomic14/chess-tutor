@@ -11,7 +11,7 @@ import {
   type Threat,
 } from "./analysis.js";
 import { type Analysis, chooseMove, findStockfish, formatWhiteScore, levelInfo, Stockfish } from "./engine.js";
-import { Game, type Settings } from "./game.js";
+import { Game, type Settings, type Waiting } from "./game.js";
 import type { OpeningBook } from "./openings.js";
 
 export interface CoachEvent {
@@ -23,6 +23,7 @@ export interface CoachEvent {
 }
 
 const EVAL_DEPTH = 14;
+const BAD = ["inaccuracy", "mistake", "blunder"];
 const SIDE = (c: Color) => (c === "w" ? "White" : "Black");
 
 export class Tutor {
@@ -121,6 +122,20 @@ export class Tutor {
         }
       }
 
+      // Should the opponent wait so the coach can comment on this move first?
+      const mode = g.settings.coachMode;
+      // Judged by the engine's review: a "hanging" piece can be fine (gambits, opening pawns).
+      // Without an engine, fall back to whether the move left a piece hanging.
+      const mistake = g.review
+        ? BAD.includes(g.review.classification)
+        : loosePieces(g.fen).some((p) => p.color === g.playerColor);
+      if (!g.isGameOver && (mode === "step" || ((mode === "every" || mode === "mistakes") && mistake))) {
+        g.waiting = { reason: mistake ? "mistake" : "step", sinceCoach: g.coach.length };
+        await this.refreshEval();
+        g.bump();
+        return this.moveEvent(moveNo, played, null, loosePieces(g.fen), null, wasInBook && !inBook, g.waiting);
+      }
+
       const reply = g.isGameOver ? null : await this.engineReply();
       await this.refreshEval();
       const loose = loosePieces(g.fen);
@@ -129,6 +144,36 @@ export class Tutor {
 
       const justLeftBook = wasInBook && !g.openingStatus().inBook;
       return this.moveEvent(moveNo, played, reply, loose, threat, justLeftBook);
+    });
+  }
+
+  /** The opponent was waiting for the coach: let it play its reply now. */
+  continue(): Promise<CoachEvent> {
+    return this.exclusive(async () => {
+      const g = this.game;
+      if (!g.waiting) throw new Error("The opponent isn't waiting.");
+      const wasInBook = g.openingStatus().inBook;
+      g.waiting = null;
+      const reply = await this.engineReply();
+      await this.refreshEval();
+      const loose = loosePieces(g.fen);
+      const threat = g.isPlayersTurn ? await this.threat() : null;
+      g.bump();
+
+      const moveNo = Math.floor((g.plyCount - 1) / 2) + 1;
+      const lines = [
+        `Student chose to continue. Engine replied ${moveNo}${reply.color === "w" ? "." : "..."}${reply.san}.`,
+      ];
+      if (loose.length) lines.push(`Hanging pieces now: ${describeLoose(loose)}`);
+      if (threat) lines.push(`Threat check: ${describeThreat(threat)}`);
+      lines.push("", g.describe());
+      const justLeftBook = wasInBook && !g.openingStatus().inBook;
+      const mode = g.settings.coachMode;
+      return {
+        text: lines.join("\n"),
+        meta: { event: "opponent_move", move: reply.san },
+        notify: mode === "step" || (mode !== "ask" && this.important(loose, threat, justLeftBook)),
+      };
     });
   }
 
@@ -187,6 +232,18 @@ export class Tutor {
 
   // ---- what to tell the coach ---------------------------------------------------
 
+  /** Worth waking the coach for after the opponent's move, in "mistakes" mode. */
+  private important(loose: LoosePiece[], threat: Threat | null, justLeftBook: boolean): boolean {
+    const g = this.game;
+    return (
+      g.isGameOver ||
+      loose.some((p) => p.color === g.playerColor) ||
+      (loose.some((p) => p.color !== g.playerColor) && g.isPlayersTurn) || // a free piece to spot
+      (threat !== null && threat.gainCp >= 150) ||
+      justLeftBook
+    );
+  }
+
   private moveEvent(
     moveNo: number,
     played: Move,
@@ -194,6 +251,7 @@ export class Tutor {
     loose: LoosePiece[],
     threat: Threat | null,
     justLeftBook: boolean,
+    waiting: Waiting | null = null,
   ): CoachEvent {
     const g = this.game;
     const r = g.review;
@@ -215,6 +273,15 @@ export class Tutor {
       lines.push(`Student played ${moveNo}${dots}${played.san}.`);
     }
     if (reply) lines.push(`Engine replied ${reply.san}.`);
+    if (waiting?.reason === "mistake") {
+      lines.push(
+        "The engine has NOT replied yet: it is waiting so you can explain this move first. The board is offering the student Take back or Continue. Explain the problem (hint at what it allows rather than giving the answer) and suggest taking it back. Don't reveal the engine's reply.",
+      );
+    } else if (waiting) {
+      lines.push(
+        "Step-by-step mode: the engine has NOT replied yet. Comment on this move only; the board continues once your comment has been read, and you'll get an opponent_move event for the reply.",
+      );
+    }
     const studentLoose = loose.filter((p) => p.color === g.playerColor);
     const engineLoose = loose.filter((p) => p.color !== g.playerColor);
     if (loose.length) lines.push(`Hanging pieces now: ${describeLoose(loose)}`);
@@ -222,17 +289,20 @@ export class Tutor {
     lines.push("", g.describe());
 
     const important =
-      g.isGameOver ||
-      (r !== null && ["inaccuracy", "mistake", "blunder"].includes(r.classification)) ||
+      (r !== null && BAD.includes(r.classification)) ||
       studentLoose.length > 0 ||
       (engineLoose.length > 0 && g.isPlayersTurn) || // a free piece to spot
-      (threat !== null && threat.gainCp >= 150) ||
-      justLeftBook;
+      this.important([], threat, justLeftBook);
     const mode = g.settings.coachMode;
     return {
       text: lines.join("\n"),
-      meta: { event: "move", move: played.san, ...(r ? { quality: r.classification } : {}) },
-      notify: mode === "every" || (mode === "mistakes" && important),
+      meta: {
+        event: "move",
+        move: played.san,
+        ...(r ? { quality: r.classification } : {}),
+        ...(waiting ? { waiting: waiting.reason } : {}),
+      },
+      notify: waiting !== null || mode === "every" || (mode === "mistakes" && important),
     };
   }
 }

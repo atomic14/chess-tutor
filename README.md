@@ -8,7 +8,8 @@ Chess Tutor is a local [MCP](https://modelcontextprotocol.io) server. It keeps t
 
 ## Features
 
-- **A coach that's watching.** Make a move on the board and Claude sees it straight away, with Stockfish's review attached. It can comment on every move, only on mistakes, or only when you ask.
+- **A coach that's watching.** Make a move on the board and Claude sees it straight away, with Stockfish's review attached. It can coach you step by step (your move, then your opponent's), comment once per turn, speak up only for mistakes, or stay quiet until you ask.
+- **Stops you after a mistake.** Make an inaccuracy or a blunder and your opponent waits, so the coach can explain what's wrong before it's punished. Then take the move back and find a better one, or carry on.
 - **Move review.** Every move you make is graded _book / best / good / inaccuracy / mistake / blunder_ using Lichess-style win-chance loss. The grade comes with the engine's best move and how much your move cost.
 - **Hints when you hover.** Hover over a piece to see what attacks it (red) and what defends it (green), with a warning if it's hanging. Hover over anything else for a plain-English explanation: move grades, the evaluation bar, opening codes and every button.
 - **Opening book.** About 3,900 named openings from the Lichess dataset. You see the opening's name, its main line ahead and the book moves you could play next. Hover over a book move for an arrow, or click it to play it.
@@ -56,6 +57,8 @@ The project's `.mcp.json` registers the server automatically when you start Clau
 | Change strength, coaching, voice, speed, sounds or colours | ⚙ next to **New game**                                                                                       |
 
 Making a move, taking back, rewinding or starting a new game stops the current message, so the coach never talks over the game.
+
+When your opponent is waiting for the coach, a banner offers **↶ Take back** and **Continue ▶** (or press Space). In **Step by step** mode the game carries on by itself once the coach's comment about a good move has been read out; after a mistake it always waits for you.
 
 ## How it works
 

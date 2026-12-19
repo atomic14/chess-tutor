@@ -22,11 +22,13 @@ interface Backend {
   move(from: string, to: string): Promise<GameSnapshot>;
   newGame(color: "w" | "b"): Promise<GameSnapshot>;
   takeback(): Promise<GameSnapshot>;
+  /** Let the opponent play the reply it's holding while the coach comments. */
+  continue(): Promise<GameSnapshot>;
   rewind(ply: number): Promise<GameSnapshot>;
   settings(s: Partial<Settings>): Promise<GameSnapshot>;
   ask(text: string, s: GameSnapshot): Promise<string>;
   /** A playable URL for one part (sentence) of a coach message's audio. */
-  speechUrl(id: number, part: number): Promise<string>;
+  speechUrl(id: number, part: number, voiceKey: string): Promise<string>;
   /** Call `onChange` whenever the server's state changes (push), if supported. */
   subscribe?(onChange: () => void): void;
   /** Open a link outside the board (MCP App hosts sandbox the view, so links go through the host). */
@@ -51,6 +53,7 @@ function browserBackend(token: string): Backend {
     move: (from, to) => call("/api/move", { from, to }),
     newGame: (color) => call("/api/new", { color }),
     takeback: () => call("/api/takeback", {}),
+    continue: () => call("/api/continue", {}),
     rewind: (ply) => call("/api/rewind", { ply }),
     settings: (s) => call("/api/settings", s),
     ask: async (text) => {
@@ -58,7 +61,9 @@ function browserBackend(token: string): Backend {
       return "Sent to your coach.";
     },
     // <audio> can't send headers, so the token goes in the query string (the server accepts either).
-    speechUrl: async (id, part) => `/api/speech?id=${id}&part=${part}&token=${encodeURIComponent(token)}`,
+    // voiceKey (voice + speed) is only there so the browser's cached audio changes with the settings.
+    speechUrl: async (id, part, voiceKey) =>
+      `/api/speech?id=${id}&part=${part}&v=${encodeURIComponent(voiceKey)}&token=${encodeURIComponent(token)}`,
     // EventSource can't send headers either; it reconnects by itself if the server restarts.
     subscribe: (onChange) => {
       new EventSource(`/api/events?token=${encodeURIComponent(token)}`).onmessage = onChange;
@@ -102,6 +107,7 @@ async function appBackend(): Promise<Backend> {
     move: (from, to) => withSync(tool("ui_move", { from, to })),
     newGame: (color) => withSync(tool("ui_new_game", { color })),
     takeback: () => withSync(tool("ui_takeback")),
+    continue: () => withSync(tool("ui_continue")),
     rewind: (ply) => withSync(tool("ui_rewind", { ply })),
     settings: (s) => tool("ui_settings", s),
     ask: async (text, s) => {
@@ -487,7 +493,7 @@ function movesHtml(sans: string[], cls: (ply: number) => string = () => ""): str
  *  preview: show the player's move immediately, before the server has answered
  *  animate: slide the piece of this move into place (the opponent's reply)
  */
-function render(opts: { preview?: Sq; animate?: Sq | null } = {}) {
+function render(opts: { preview?: Sq; animate?: Sq | null; thinking?: boolean } = {}) {
   if (!state) return;
   const s = state;
   if (viewPly !== null && viewPly >= s.plies.length) viewPly = null; // caught up with the game
@@ -552,7 +558,7 @@ function render(opts: { preview?: Sq; animate?: Sq | null } = {}) {
     if (s.gameOver) gameOverSound(s, SLIDE_MS / 1000 + 0.2);
   }
 
-  renderPlayers(s, pieces, !!opts.preview);
+  renderPlayers(s, pieces, !!opts.preview || !!opts.thinking);
   renderReview(s, !!opts.preview || browsing);
   renderEval(s, browsing ? (viewed ? viewed.eval : s.startEval) : s.eval);
   renderOpening(s, !!opts.preview);
@@ -560,6 +566,8 @@ function render(opts: { preview?: Sq; animate?: Sq | null } = {}) {
   speakNew(s);
   renderMoveList(s);
   renderBrowse(s);
+  renderWaiting(s, !!opts.thinking);
+  scheduleAutoContinue();
   renderSettings(s);
 }
 
@@ -663,7 +671,9 @@ function renderPlayers(s: GameSnapshot, pieces: Pieces, thinking: boolean) {
     ? esc(s.status.replace(/\.$/, ""))
     : thinking
       ? "Opponent's move"
-      : `<span class="dot"></span>${s.turn === you ? "Your move" : "Opponent's move"}${check ? " · check!" : ""}`;
+      : s.waiting
+        ? "Opponent waiting"
+        : `<span class="dot"></span>${s.turn === you ? "Your move" : "Opponent's move"}${check ? " · check!" : ""}`;
   status.dataset.tip = esc(s.status);
 
   // Captured pieces: what's missing from each side compared with a full set.
@@ -890,7 +900,8 @@ let preloaded: { key: string; audio: Promise<HTMLAudioElement> } | null = null;
 const partKey = (p: Part) => `${p.id}:${p.part}`;
 
 function loadPart(p: Part): Promise<HTMLAudioElement> {
-  return backend.speechUrl(p.id, p.part).then((url) => {
+  const voiceKey = state ? `${state.settings.voice}@${state.settings.speed}` : "";
+  return backend.speechUrl(p.id, p.part, voiceKey).then((url) => {
     const a = new Audio(url);
     a.preload = "auto"; // start fetching now (the server waits for synthesis)
     a.load();
@@ -925,9 +936,13 @@ async function playNext() {
     const done = () => {
       if (currentAudio !== audio) return;
       currentAudio = null;
-      speakingId = null;
-      if (state) renderCoach(state);
+      // Between sentences of the same message, stay "speaking" rather than flicker off and on.
+      if (speechQueue[0]?.id !== speakingId) {
+        speakingId = null;
+        if (state) renderCoach(state);
+      }
       void playNext();
+      scheduleAutoContinue();
     };
     audio.onended = done;
     audio.onerror = done;
@@ -940,6 +955,7 @@ async function playNext() {
     }
     console.warn("speech:", e);
     void playNext();
+    scheduleAutoContinue();
   }
 }
 
@@ -963,30 +979,52 @@ function speakNew(s: GameSnapshot) {
   heardId = latest;
 }
 
-function replay(id: number) {
+/** Read a message again; `firstOnly` plays just its first sentence (a preview after changing the voice or speed). */
+function replay(id: number, { firstOnly = false } = {}) {
   const m = state?.coach.find((c) => c.id === id);
   if (!m) return;
   stopSpeech();
-  queueMessage(id, m.parts);
+  queueMessage(id, firstOnly ? Math.min(1, m.parts) : m.parts);
   void playNext();
 }
 
+/** Rendered coach messages by id. Updated in place, so speech starting and stopping doesn't
+ * rebuild the panel (which replayed the fade-in and made the scroll bar flash). */
+const coachEls = new Map<number, HTMLElement>();
+
 function renderCoach(s: GameSnapshot) {
   const coach = $("coach");
-  coach.innerHTML = s.coach.length
-    ? ""
-    : `<div class="empty">Make a move and your coach will comment here. Hover over pieces, moves and buttons for explanations.</div>`;
+  const ids = new Set(s.coach.map((m) => m.id));
+  for (const [id, el] of coachEls) {
+    if (!ids.has(id)) {
+      el.remove();
+      coachEls.delete(id);
+    }
+  }
+  const empty = coach.querySelector(".empty");
+  if (s.coach.length) empty?.remove();
+  else if (!empty) {
+    coach.innerHTML = `<div class="empty">Make a move and your coach will comment here. Hover over pieces, moves and buttons for explanations.</div>`;
+  }
+  let added = false;
   for (const m of s.coach) {
-    const d = document.createElement("div");
+    let d = coachEls.get(m.id);
+    if (!d) {
+      d = document.createElement("div");
+      d.textContent = m.text;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "replay";
+      b.textContent = "▶";
+      b.onclick = () => replay(m.id);
+      d.appendChild(b);
+      coach.appendChild(d);
+      coachEls.set(m.id, d);
+      added = true;
+    }
     d.className = `msg${m.id === speakingId ? " speaking" : ""}${m === s.coach.at(-1) ? " latest" : ""}`;
-    d.textContent = m.text;
-    const b = document.createElement("button");
-    b.className = "replay";
-    b.dataset.tip = m.id === speakingId ? "Playing… click to start again" : "Read this message aloud";
-    b.textContent = "▶";
-    b.onclick = () => replay(m.id);
-    d.appendChild(b);
-    coach.appendChild(d);
+    const b = d.querySelector<HTMLElement>(".replay");
+    if (b) b.dataset.tip = m.id === speakingId ? "Playing… click to start again" : "Read this message aloud";
   }
   const sp = s.speech;
   const st = $("speech-status");
@@ -1005,7 +1043,7 @@ function renderCoach(s: GameSnapshot) {
   toggle.textContent = s.settings.speak ? "🔊" : "🔇";
   toggle.classList.toggle("off", !s.settings.speak);
   toggle.dataset.tip = s.settings.speak ? "Mute the coach's voice" : "Read the coach's messages aloud";
-  coach.scrollTop = coach.scrollHeight;
+  if (added) coach.scrollTop = coach.scrollHeight; // only jump when there's something new to see
   if (awaitingCoach && s.coach.length >= awaitingCoach) awaitingCoach = 0;
   setThinking(awaitingCoach ? "Coach is thinking" : "");
 }
@@ -1061,7 +1099,9 @@ async function playMove(move: Sq) {
   stopSpeech(); // the commentary was about the position before this move
   const before = state;
   const started = Date.now();
-  if (before.settings.coachMode === "every") waitForCoach(before.coach.length + 1);
+  if (before.settings.coachMode === "every" || before.settings.coachMode === "step") {
+    waitForCoach(before.coach.length + 1);
+  }
   const moving = parseFen(before.fen);
   const piece = moving.get(move.from);
   moveSound({
@@ -1081,6 +1121,7 @@ async function playMove(move: Sq) {
       await sleep(lo + Math.random() * (hi - lo) - (Date.now() - started));
     }
     state = next;
+    if (next.waiting && !awaitingCoach) waitForCoach(next.waiting.sinceCoach + 1); // e.g. a mistake in "mistakes" mode
     render({ animate: engineReplied ? next.lastMove : null });
   } catch (e) {
     awaitingCoach = 0;
@@ -1089,6 +1130,71 @@ async function playMove(move: Sq) {
   } finally {
     busy = false;
   }
+}
+
+// ---- the opponent waiting for the coach ----------------------------------------------
+
+function renderWaiting(s: GameSnapshot, thinking: boolean) {
+  const w = s.waiting;
+  const show = !!w && !isBrowsing() && !thinking;
+  const el = $("waiting");
+  el.classList.toggle("hidden", !show);
+  if (!show || !w) return;
+  el.classList.toggle("mistake", w.reason === "mistake");
+  const arrived = s.coach.length > w.sinceCoach;
+  $("waiting-text").textContent =
+    w.reason === "mistake"
+      ? arrived
+        ? "That move has a problem. Take it back and look for a better one, or continue."
+        : "Hold on: that move has a problem. Your coach is taking a look…"
+      : arrived
+        ? "Your opponent will reply once the coach has finished."
+        : "Your opponent is waiting for the coach…";
+}
+
+/** Let the waiting opponent reply: show it thinking, then slide its move in. */
+async function continueGame() {
+  if (busy || !state?.waiting) return;
+  clearTimeout(autoContinueTimer);
+  busy = true;
+  stopSpeech();
+  const before = state;
+  const started = Date.now();
+  if (before.settings.coachMode === "step") waitForCoach(before.coach.length + 1);
+  render({ thinking: true });
+  try {
+    const next = await backend.continue();
+    const [lo, hi] = ENGINE_THINK_MS;
+    await sleep(lo + Math.random() * (hi - lo) - (Date.now() - started));
+    state = next;
+    render({ animate: next.history.length > before.history.length ? next.lastMove : null });
+  } catch (e) {
+    awaitingCoach = 0;
+    render();
+    $("status").textContent = (e as Error).message;
+  } finally {
+    busy = false;
+  }
+}
+
+let autoContinueTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Step-by-step mode, after a good move: once the coach's comment has arrived and been read
+ * out (or, when muted, had time to be read), the opponent replies by itself. After a mistake
+ * the student always chooses.
+ */
+function scheduleAutoContinue() {
+  clearTimeout(autoContinueTimer);
+  const s = state;
+  const w = s?.waiting;
+  if (!s || !w || w.reason !== "step" || s.coach.length <= w.sinceCoach || busy || isBrowsing()) return;
+  if (currentAudio || speechQueue.length || speakingId !== null) return; // called again when speech ends
+  const comment = s.coach.at(-1)?.text ?? "";
+  const delay = s.settings.speak ? 700 : Math.min(9000, 1200 + comment.length * 40);
+  autoContinueTimer = setTimeout(() => {
+    if (state?.waiting?.reason === "step" && !busy && !isBrowsing()) void continueGame();
+  }, delay);
 }
 
 function onSquare(sq: string) {
@@ -1166,9 +1272,16 @@ async function main() {
     if (state.settings.coachMode !== "ask") waitForCoach(state.coach.length + 1);
     void act(() => backend.rewind(ply), { quiet: true });
   };
+  $("continue").onclick = () => void continueGame();
+  $("wait-takeback").onclick = () => $("takeback").click();
   document.addEventListener("keydown", (e) => {
     const tag = (e.target as HTMLElement).tagName;
     if (!state || tag === "INPUT" || tag === "SELECT") return;
+    if (e.key === " " && state.waiting && !isBrowsing()) {
+      e.preventDefault();
+      void continueGame();
+      return;
+    }
     const at = viewPly ?? state.plies.length;
     const keys: Record<string, number> = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: Infinity };
     if (e.key in keys) {
@@ -1186,7 +1299,7 @@ async function main() {
     const voice = (e.target as HTMLSelectElement).value;
     void act(() => backend.settings({ voice })).then(() => {
       const last = state?.coach.at(-1);
-      if (last && state?.settings.speak) replay(last.id); // let them hear the new voice
+      if (last && state?.settings.speak) replay(last.id, { firstOnly: true }); // a taste of the new voice
     });
   };
   $("support").onclick = (e) => {
@@ -1240,7 +1353,7 @@ async function main() {
   speed.onchange = () => {
     void act(() => backend.settings({ speed: Number(speed.value) })).then(() => {
       const last = state?.coach.at(-1);
-      if (last && state?.settings.speak) replay(last.id); // let them hear the new speed
+      if (last && state?.settings.speak) replay(last.id, { firstOnly: true }); // a taste of the new speed
     });
   };
   $<HTMLInputElement>("move-sounds").checked = soundOn;
