@@ -1,0 +1,17 @@
+#!/bin/sh
+# Pre-commit checks. Enable once per clone with: npm run hooks
+# Skip in an emergency with: git commit --no-verify
+set -e
+
+echo "pre-commit: biome (staged files)"
+npx biome check --staged --no-errors-on-unmatched --files-ignore-unknown=true
+
+echo "pre-commit: typecheck"
+npm run --silent typecheck
+
+echo "pre-commit: tests"
+npm test --silent >/tmp/chess-tutor-pre-commit-tests.log 2>&1 || {
+  cat /tmp/chess-tutor-pre-commit-tests.log
+  echo "pre-commit: tests failed"
+  exit 1
+}

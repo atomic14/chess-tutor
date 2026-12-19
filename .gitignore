@@ -1,0 +1,16 @@
+# dependencies and build output
+node_modules/
+dist/
+
+# local Claude Code settings (permissions etc.) are per-machine
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+*.log
+.vscode/
+.idea/
+
+# local environment
+.env
+.env.*

@@ -1,0 +1,358 @@
+// Game state shared by the MCP tools and the board UI.
+// The server is the single source of truth: the UI and Claude both read from here.
+// This class is synchronous state only; engine work lives in tutor.ts.
+import { Chess, type Color, type Move, type Square } from "chess.js";
+import type { MoveClass, MoveReview } from "./analysis.js";
+import { describeOpening, type OpeningBook, type OpeningStatus } from "./openings.js";
+import { speechParts } from "./tts.js";
+
+export interface Arrow {
+  from: Square;
+  to: Square;
+  color?: string;
+}
+export interface Highlight {
+  square: Square;
+  color?: string;
+}
+export interface CoachMessage {
+  id: number;
+  text: string;
+  at: number;
+  /** Number of spoken parts (sentences), for reading aloud part by part */
+  parts: number;
+  /** Half-moves played when the message was written: once the game moves on, it's no longer read out. */
+  ply: number;
+}
+
+/** When the board pushes moves to Claude. */
+export type CoachMode = "every" | "mistakes" | "ask";
+
+export interface Settings {
+  coachMode: CoachMode;
+  level: number;
+  showBook: boolean;
+  showEval: boolean;
+  /** Read coach messages aloud */
+  speak: boolean;
+  /** Kokoro voice id */
+  voice: string;
+  /** Speaking speed (1 = natural) */
+  speed: number;
+}
+
+export interface OpeningSnapshot {
+  eco: string;
+  name: string;
+  inBook: boolean;
+  leftBook: string | null;
+  /** Moves of the named line, e.g. ["e4", "e5", "Nf3", "Nc6", "Bc4"] */
+  namedLine: string[];
+  /** The book's main line from the current position onward (SAN). */
+  mainLine: string[];
+  /** Book moves available now. */
+  continuations: { san: string; name?: string; from: Square; to: Square }[];
+}
+
+/** One half-move of the game, for browsing back through it. */
+export interface PlyInfo {
+  san: string;
+  from: Square;
+  to: Square;
+  /** Position after the move */
+  fen: string;
+  /** Evaluation of that position (White's view), if it was analysed */
+  eval: string | null;
+  /** Quality of the move, for the student's moves */
+  quality: MoveClass | null;
+  /** Centipawns lost compared with the engine's best move, for the student's moves */
+  lossCp: number | null;
+}
+
+export interface GameSnapshot {
+  version: number;
+  fen: string;
+  pgn: string;
+  turn: Color;
+  playerColor: Color;
+  status: string;
+  gameOver: boolean;
+  history: string[];
+  lastMove: { from: Square; to: Square } | null;
+  /** from-square -> legal to-squares, only populated when it's the player's turn */
+  legalMoves: Record<string, string[]>;
+  arrows: Arrow[];
+  highlights: Highlight[];
+  coach: CoachMessage[];
+  settings: Settings;
+  opening: OpeningSnapshot | null;
+  /** Evaluation from White's point of view, e.g. "+0.3", "M2" */
+  eval: string | null;
+  /** Review of the student's last move */
+  review: MoveReview | null;
+  engine: string;
+  startFen: string;
+  startEval: string | null;
+  plies: PlyInfo[];
+  speech: { status: string; error: string | null };
+}
+
+export const formatMoves = (sans: string[], firstMoveNumber = 1, blackFirst = false) => {
+  const out: string[] = [];
+  let n = firstMoveNumber,
+    i = 0;
+  if (blackFirst && sans.length) {
+    out.push(`${n}...${sans[0]}`);
+    i = 1;
+    n++;
+  }
+  for (; i < sans.length; i += 2) out.push(`${n++}.${sans[i]}${sans[i + 1] ? ` ${sans[i + 1]}` : ""}`);
+  return out.join(" ");
+};
+
+export class Game {
+  private chess = new Chess();
+  private startFen = new Chess().fen();
+  playerColor: Color = "w";
+  version = 0;
+  arrows: Arrow[] = [];
+  highlights: Highlight[] = [];
+  coach: CoachMessage[] = [];
+  settings: Settings = {
+    coachMode: "every",
+    level: 2,
+    showBook: true,
+    showEval: false,
+    speak: true,
+    voice: "af_heart",
+    speed: 1.2,
+  };
+  speech: GameSnapshot["speech"] = { status: "off", error: null };
+  private nextCoachId = 1;
+  evalText: string | null = null;
+  review: MoveReview | null = null;
+  engineName = "built-in";
+  /** Quality of each half-move by ply index (student moves only). */
+  quality: (MoveClass | null)[] = [];
+  /** Centipawns lost by each half-move, by ply index (student moves only). */
+  lossCp: (number | null)[] = [];
+  /** Evaluations seen so far, by FEN (White's view). */
+  evalByFen = new Map<string, string>();
+  private lastMove: { from: Square; to: Square } | null = null;
+
+  /** Called on every state change (used to push updates to the board). */
+  onChange: () => void = () => {};
+
+  constructor(readonly book: OpeningBook) {}
+
+  bump() {
+    this.version++;
+    this.onChange();
+  }
+
+  get fen() {
+    return this.chess.fen();
+  }
+  get turn() {
+    return this.chess.turn();
+  }
+  get isGameOver() {
+    return this.chess.isGameOver();
+  }
+  get isPlayersTurn() {
+    return !this.chess.isGameOver() && this.chess.turn() === this.playerColor;
+  }
+  legalSans() {
+    return this.chess.moves();
+  }
+
+  newGame(color: Color = "w", fen?: string) {
+    this.chess = fen ? new Chess(fen) : new Chess();
+    this.startFen = this.chess.fen();
+    this.playerColor = color;
+    this.arrows = [];
+    this.highlights = [];
+    this.coach = [];
+    this.lastMove = null;
+    this.review = null;
+    this.evalText = null;
+    this.quality = [];
+    this.lossCp = [];
+    this.evalByFen.clear();
+    this.bump();
+  }
+
+  get plyCount() {
+    return this.chess.history().length;
+  }
+
+  /** Side to move after `ply` half-moves. */
+  turnAt(ply: number): Color {
+    const start = this.startFen.split(" ")[1] as Color;
+    return ply % 2 === 0 ? start : start === "w" ? "b" : "w";
+  }
+
+  /** Apply a move for the side to move. Throws on illegal moves. */
+  applyMove(move: string | { from: string; to: string; promotion?: string }): Move {
+    let m: Move;
+    try {
+      m = this.chess.move(move);
+    } catch {
+      throw new Error(`Illegal move: ${typeof move === "string" ? move : `${move.from}-${move.to}`}`);
+    }
+    this.lastMove = { from: m.from, to: m.to };
+    // Annotations belong to the position they were drawn on.
+    this.arrows = [];
+    this.highlights = [];
+    this.bump();
+    return m;
+  }
+
+  /** Rewind the game so that only the first `ply` half-moves remain. Returns the moves undone. */
+  rewindTo(ply: number): string[] {
+    const target = Math.max(0, Math.min(ply, this.plyCount));
+    const undone: string[] = [];
+    for (let n = this.plyCount; n > target; n--) {
+      const m = this.chess.undo();
+      if (!m) break;
+      undone.unshift(m.san);
+    }
+    this.quality.length = Math.min(this.quality.length, target);
+    this.lossCp.length = Math.min(this.lossCp.length, target);
+    const last = this.chess.history({ verbose: true }).at(-1);
+    this.lastMove = last ? { from: last.from, to: last.to } : null;
+    this.arrows = [];
+    this.highlights = [];
+    this.review = null;
+    this.bump();
+    return undone;
+  }
+
+  /** The ply to rewind to for "take back": the student's previous turn. */
+  takebackPly(): number {
+    let ply = this.plyCount - 1;
+    while (ply > 0 && this.turnAt(ply) !== this.playerColor) ply--;
+    return Math.max(ply, 0);
+  }
+
+  openingStatus(): OpeningStatus {
+    return this.book.status(this.startFen, this.chess.history({ verbose: true }));
+  }
+
+  say(text: string, arrows?: Arrow[], highlights?: Highlight[]) {
+    this.coach.push({
+      id: this.nextCoachId++,
+      text,
+      at: Date.now(),
+      parts: speechParts(text).length,
+      ply: this.plyCount,
+    });
+    if (this.coach.length > 50) this.coach.shift();
+    if (arrows) this.arrows = arrows;
+    if (highlights) this.highlights = highlights;
+    this.bump();
+  }
+
+  updateSettings(s: Partial<Settings>) {
+    this.settings = { ...this.settings, ...s };
+    this.bump();
+  }
+
+  status(): string {
+    const c = this.chess;
+    const side = c.turn() === "w" ? "White" : "Black";
+    if (c.isCheckmate()) return `Checkmate. ${side === "White" ? "Black" : "White"} wins.`;
+    if (c.isStalemate()) return "Draw by stalemate.";
+    if (c.isInsufficientMaterial()) return "Draw: insufficient material.";
+    if (c.isThreefoldRepetition()) return "Draw by threefold repetition.";
+    if (c.isDraw()) return "Draw.";
+    const you = c.turn() === this.playerColor ? " (your move)" : "";
+    return `${side} to move${c.inCheck() ? ", in check" : ""}${you}.`;
+  }
+
+  private openingSnapshot(): OpeningSnapshot | null {
+    const o = this.openingStatus();
+    if (!o.opening && !o.leftBook) return null;
+    const lb = o.leftBook;
+    const probe = new Chess(this.chess.fen());
+    const continuations = o.continuations.slice(0, 6).map((c) => {
+      const m = probe.move(c.san);
+      probe.undo();
+      return { san: c.san, ...(c.name ? { name: c.name } : {}), from: m.from, to: m.to };
+    });
+    return {
+      eco: o.opening?.eco ?? "",
+      name: o.opening?.name ?? "Unnamed line",
+      inBook: o.inBook,
+      leftBook: lb ? `${lb.moveNumber}${lb.color === "w" ? "." : "..."}${lb.san}` : null,
+      namedLine: o.opening
+        ? o.opening.pgn
+            .replace(/\d+\.(\.\.)?/g, " ")
+            .trim()
+            .split(/\s+/)
+        : [],
+      mainLine: o.inBook ? this.book.mainLine(this.chess.fen(), 10) : [],
+      continuations,
+    };
+  }
+
+  snapshot(): GameSnapshot {
+    const c = this.chess;
+    const legalMoves: Record<string, string[]> = {};
+    if (this.isPlayersTurn) {
+      for (const m of c.moves({ verbose: true })) {
+        legalMoves[m.from] ??= [];
+        const list = legalMoves[m.from];
+        if (!list.includes(m.to)) list.push(m.to);
+      }
+    }
+    return {
+      version: this.version,
+      fen: c.fen(),
+      pgn: c.pgn(),
+      turn: c.turn(),
+      playerColor: this.playerColor,
+      status: this.status(),
+      gameOver: c.isGameOver(),
+      history: c.history(),
+      lastMove: this.lastMove,
+      legalMoves,
+      arrows: this.arrows,
+      highlights: this.highlights,
+      coach: this.coach,
+      settings: this.settings,
+      opening: this.openingSnapshot(),
+      eval: this.evalText,
+      review: this.review,
+      engine: this.engineName,
+      startFen: this.startFen,
+      startEval: this.evalByFen.get(this.startFen) ?? null,
+      speech: this.speech,
+      plies: c.history({ verbose: true }).map((m, i) => ({
+        san: m.san,
+        from: m.from,
+        to: m.to,
+        fen: m.after,
+        eval: this.evalByFen.get(m.after) ?? null,
+        quality: this.quality[i] ?? null,
+        lossCp: this.lossCp[i] ?? null,
+      })),
+    };
+  }
+
+  /** A text description of the position for Claude. */
+  describe(): string {
+    const c = this.chess;
+    return [
+      `Student plays: ${this.playerColor === "w" ? "White" : "Black"}`,
+      `Status: ${this.status()}`,
+      `FEN: ${c.fen()}`,
+      `Moves: ${formatMoves(c.history()) || "(none yet)"}`,
+      describeOpening(this.openingStatus()),
+      ...(this.evalText ? [`Engine evaluation (White's view): ${this.evalText}`] : []),
+      "Board (White at bottom, uppercase = White):",
+      c.ascii(),
+      `Legal moves for side to move: ${c.moves().join(", ") || "(none)"}`,
+    ].join("\n");
+  }
+}

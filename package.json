@@ -1,0 +1,40 @@
+{
+  "name": "chess-tutor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A chess tutor for Claude: an MCP server with an interactive board, Stockfish analysis, an opening book and spoken coaching.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --import tsx --test test/*.test.ts",
+    "build": "vite build",
+    "typecheck": "tsc",
+    "start": "tsx src/server.ts",
+    "tts:check": "tsx scripts/tts-check.ts",
+    "tts:latency": "tsx scripts/tts-latency.ts",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build",
+    "hooks": "git config core.hooksPath .githooks"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@modelcontextprotocol/core": "^2.6.0",
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "chess.js": "^1.4.0",
+    "kokoro-js": "^1.2.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vite-plugin-singlefile": "^2.3.4"
+  },
+  "license": "MIT"
+}
