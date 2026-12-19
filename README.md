@@ -1,4 +1,4 @@
-# Chess Tutor
+# Claude Code Chess Tutor
 
 **Learn chess with Claude as your coach.** Play on a real board against Stockfish, and Claude watches every move: it explains openings, points out hanging pieces and threats, flags your mistakes as they happen and tells you how to improve. It can talk you through the game out loud.
 
@@ -26,10 +26,10 @@ Chess Tutor is a local [MCP](https://modelcontextprotocol.io) server. It keeps t
 
 - **Node.js 22 or later**
 - **Stockfish** (recommended). On macOS: `brew install stockfish`. On Debian or Ubuntu: `sudo apt install stockfish`. Without it, a weak built-in engine is used.
-- **Claude Code** (best experience) or **Claude Desktop**
+- **[Claude Code](https://claude.com/claude-code)**
 - About 90 MB of disk space for the voice model, downloaded the first time speech is used
 
-## Quick start (Claude Code)
+## Quick start
 
 ```sh
 git clone https://github.com/atomic14/chess-tutor.git
@@ -42,25 +42,6 @@ claude --dangerously-load-development-channels server:chess-tutor
 Then ask Claude to **"open the chess board"**. You'll get a link to the board on `127.0.0.1`. Open it in your browser and play.
 
 The project's `.mcp.json` registers the server automatically when you start Claude Code in this folder. The `--dangerously-load-development-channels` flag turns on [channels](https://docs.anthropic.com/en/docs/claude-code), a research-preview feature. It lets the server push your moves into the Claude session, so you don't have to type "I moved" after every move.
-
-## Claude Desktop
-
-In Claude Desktop the board appears inline in the chat as an MCP App. Add this to `~/Library/Application Support/Claude/claude_desktop_config.json`, using absolute paths because Claude Desktop doesn't use your shell's `PATH`:
-
-```json
-{
-  "mcpServers": {
-    "chess-tutor": {
-      "command": "/path/to/node",
-      "args": ["/path/to/chess-tutor/node_modules/tsx/dist/cli.mjs", "/path/to/chess-tutor/src/server.ts"]
-    }
-  }
-}
-```
-
-`which node` gives the path to Node. Restart Claude Desktop and ask Claude to **"show the chess board"**.
-
-Claude Desktop has no channels, so your moves aren't pushed to Claude. The board keeps Claude up to date with the position, and **Ask** puts your question into the chat for you to send.
 
 ## Using the board
 
@@ -90,14 +71,14 @@ Each move goes through `src/tutor.ts`. It reviews the student's move, picks the 
 
 | Path                              | What's there                                                                                                                                                                                               |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/server.ts`                   | MCP tools, the MCP App resource, channel push and the token-gated localhost board server                                                                                                                   |
+| `src/server.ts`                   | MCP tools, channel push and the token-gated localhost board server                                                                                                                                         |
 | `src/game.ts`                     | Game state (chess.js), settings and the snapshot the board renders                                                                                                                                         |
 | `src/tutor.ts`                    | Runs each move: review, engine reply, threats, and when to notify the coach                                                                                                                                |
 | `src/engine.ts`, `src/levels.ts`  | Stockfish over UCI, and the 10 strength levels. Stockfish's own lowest setting (about 1320 Elo) is too strong for beginners, so the lower levels sample from its top moves with a bias towards weaker ones |
 | `src/analysis.ts`                 | Move grading, hanging pieces and threats (null-move search)                                                                                                                                                |
 | `src/openings.ts`                 | Opening book indexed by position, so transpositions are recognised                                                                                                                                         |
 | `src/tts.ts`, `src/tts-worker.ts` | Speech. Synthesis runs in a child process, sentence by sentence, so speech starts about 0.6 s after a message arrives                                                                                      |
-| `ui/board.html`, `ui/board.ts`    | The board: browser mode when the URL has `?token=`, MCP App mode otherwise                                                                                                                                 |
+| `ui/board.html`, `ui/board.ts`    | The board, served to your browser by the server                                                                                                                                                            |
 | `data/openings/`                  | The opening dataset                                                                                                                                                                                        |
 | `test/`                           | Tests (`node:test`)                                                                                                                                                                                        |
 
