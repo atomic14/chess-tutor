@@ -376,9 +376,35 @@ export class Game {
       `Moves: ${formatMoves(c.history()) || "(none yet)"}`,
       describeOpening(this.openingStatus()),
       ...(this.evalText ? [`Engine evaluation (White's view): ${this.evalText}`] : []),
+      `Material: ${describeMaterial(c.fen())}`,
       "Board (White at bottom, uppercase = White):",
       c.ascii(),
       `Legal moves for side to move: ${c.moves().join(", ") || "(none)"}`,
     ].join("\n");
   }
+}
+
+const PIECE_VALUE: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+const PIECE_NAMES: [string, string, string][] = [
+  ["q", "queen", "queens"],
+  ["r", "rook", "rooks"],
+  ["b", "bishop", "bishops"],
+  ["n", "knight", "knights"],
+  ["p", "pawn", "pawns"],
+];
+
+/** Who is ahead on material and with what, e.g. "White is up 1 (White has a pawn more)". */
+export function describeMaterial(fen: string): string {
+  const count: Record<string, number> = {};
+  for (const ch of fen.split(" ")[0]) if (/[a-z]/i.test(ch)) count[ch] = (count[ch] ?? 0) + 1;
+  const diff: string[] = [];
+  let balance = 0;
+  for (const [p, one, many] of PIECE_NAMES) {
+    const d = (count[p.toUpperCase()] ?? 0) - (count[p] ?? 0);
+    balance += d * PIECE_VALUE[p];
+    if (d) diff.push(`${d > 0 ? "White" : "Black"} has ${Math.abs(d)} ${Math.abs(d) === 1 ? one : many} more`);
+  }
+  if (!diff.length) return "level (same pieces)";
+  const lead = balance === 0 ? "level in points" : `${balance > 0 ? "White" : "Black"} is up ${Math.abs(balance)}`;
+  return `${lead} (${diff.join(", ")})`;
 }

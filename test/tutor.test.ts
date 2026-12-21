@@ -181,3 +181,54 @@ test("a long game: waiting tracks coach messages by id, past the 50 kept", async
   assert.ok((snap.coach.at(-1)?.id ?? 0) > waiting.afterCoachId, "...but the new comment's id shows it arrived");
   tutor.updateSettings({ coachMode: "turn" });
 });
+
+// From a real game: Black, already lost (+8.5), plays 28...Bc7?? allowing Qa8+ Bb8 Qxb8#.
+// Win chance barely moves in a lost position, so this used to be reviewed as "good".
+const LOST_FEN = "1b1k4/1p2rp1p/1N4p1/4q3/8/Q5P1/PP3P1P/2R3K1 b - - 0 28";
+
+test("walking into a forced mate is a blunder even in a lost position", async () => {
+  await tutor.newGame("b", LOST_FEN);
+  tutor.updateSettings({ coachMode: "turn" });
+  const ev = await tutor.playerMove("b8", "c7");
+  assert.equal(tutor.game.review?.classification, "blunder");
+  assert.equal(tutor.game.review?.allowsMate, 2);
+  assert.match(ev.text, /allows checkmate in 2/);
+  assert.doesNotMatch(ev.text, /\d{3}\.\d pawns/, "no '998.7 pawns' for mates");
+  assert.equal(tutor.game.waiting?.reason, "mistake");
+  assert.match(ev.text, /opponent's best answer is Qa8\+/, "the coach is told the refutation");
+});
+
+test("stalemating instead of mating is a blunder", async () => {
+  await tutor.newGame("w", "k7/8/1K6/8/8/8/8/2Q5 w - - 0 1");
+  const ev = await tutor.playerMove("c1", "c7"); // stalemate; Qc8# was mate
+  assert.ok(tutor.game.isGameOver);
+  assert.equal(tutor.game.review?.classification, "blunder");
+  assert.match(ev.text, /drawn/);
+});
+
+test("delivering checkmate is reviewed as the best move", async () => {
+  await tutor.newGame("w", "k7/8/1K6/8/8/8/8/2Q5 w - - 0 1");
+  await tutor.playerMove("c1", "c8");
+  assert.ok(tutor.game.isGameOver);
+  assert.equal(tutor.game.review?.classification, "best");
+});
+
+test("a mating threat is described as mate, not as hundreds of pawns", async () => {
+  // White to move, but Black threatens a back-rank mate with Rc1#.
+  await tutor.newGame("w", "2r3k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1");
+  const t = await tutor.threat();
+  assert.equal(t?.mate, 1);
+  const { describeThreat } = await import("../src/analysis.js");
+  assert.match(describeThreat(t), /threatens checkmate with Rc1#/);
+});
+
+test("material balance is spelled out for the coach", async () => {
+  const { describeMaterial } = await import("../src/game.js");
+  assert.equal(describeMaterial(new Chess().fen()), "level (same pieces)");
+  // From the same game: bishop against knight, White a pawn up.
+  assert.equal(
+    describeMaterial(LOST_FEN),
+    "White is up 1 (Black has 1 bishop more, White has 1 knight more, White has 1 pawn more)",
+  );
+  assert.match(tutor.game.describe(), /^Material: /m);
+});

@@ -3,6 +3,7 @@
 import { Chess, type Color, type Move } from "chess.js";
 import {
   describeLoose,
+  describeLoss,
   describeThreat,
   findThreat,
   type LoosePiece,
@@ -113,7 +114,9 @@ export class Tutor {
 
       g.review = null;
       if (before) {
-        const after = g.isGameOver ? null : await this.analyse();
+        const after = g.isGameOver
+          ? { fen: g.fen, result: new Chess(g.fen).isCheckmate() ? ("checkmate" as const) : ("draw" as const) }
+          : await this.analyse();
         if (after) {
           g.review = reviewMove(played.san, played.lan, before, after, inBook);
           g.quality[plyIndex] = g.review.classification;
@@ -265,7 +268,7 @@ export class Tutor {
             ? "the engine's top choice"
             : r.classification === "good"
               ? `good (best was ${r.bestSan})`
-              : `${r.classification.toUpperCase()}: lost about ${(r.cpLoss / 100).toFixed(1)} pawns of value. Best was ${r.bestSan} (line: ${r.bestLine.join(" ")})`;
+              : `${r.classification.toUpperCase()}: ${describeLoss(r)}. Best was ${r.bestSan} (line: ${r.bestLine.join(" ")})`;
       lines.push(
         `Student played ${moveNo}${dots}${played.san}: ${verdict}. Eval ${r.evalBefore} -> ${r.evalAfter} (White's view).`,
       );
@@ -277,6 +280,10 @@ export class Tutor {
       lines.push(
         "The engine has NOT replied yet: it is waiting so you can explain this move first. The board is offering the student Take back or Continue. Explain the problem (hint at what it allows rather than giving the answer) and suggest taking it back. Don't reveal the engine's reply.",
       );
+      if (r?.replyLine.length)
+        lines.push(
+          `For you, not the student: the opponent's best answer is ${r.replyLine[0]} (line: ${r.replyLine.join(" ")}). Base your hint on this line rather than guessing what goes wrong.`,
+        );
     } else if (waiting) {
       lines.push(
         "Step-by-step mode: the engine has NOT replied yet. Comment on this move only; the board continues once your comment has been read, and you'll get an opponent_move event for the reply.",

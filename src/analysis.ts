@@ -22,38 +22,98 @@ export interface MoveReview {
   classification: MoveClass;
   /** Win-chance lost by the move, percentage points. */
   winPctLoss: number;
-  /** Centipawns lost compared with the best move. */
+  /** Centipawns lost compared with the best move (capped, so a mate isn't "1000 pawns"). */
   cpLoss: number;
+  /** The move lets the opponent force mate in this many of their moves. */
+  allowsMate: number | null;
+  /** The mover had a forced mate in this many moves and this move gave it up. */
+  missedMate: number | null;
   bestSan: string;
   bestLine: string[];
+  /** The opponent's best reply line after the move: the refutation, for the coach. */
+  replyLine: string[];
   evalBefore: string;
   evalAfter: string;
 }
 
+/** How a move ended the game, when it did: there's no position left to analyse. */
+export type Terminal = { fen: string; result: "checkmate" | "draw" };
+
+const MATE_CP = 100_000;
+const RANK: MoveClass[] = ["book", "best", "good", "inaccuracy", "mistake", "blunder"];
+const worse = (a: MoveClass, b: MoveClass) => (RANK.indexOf(a) >= RANK.indexOf(b) ? a : b);
+
 /**
  * @param before analysis of the position before the move (side to move = mover)
- * @param after  analysis of the position after the move (side to move = opponent)
+ * @param after  analysis of the position after the move (side to move = opponent),
+ *               or how the game ended if the move ended it
  */
-export function reviewMove(san: string, uci: string, before: Analysis, after: Analysis, inBook: boolean): MoveReview {
+export function reviewMove(
+  san: string,
+  uci: string,
+  before: Analysis,
+  after: Analysis | Terminal,
+  inBook: boolean,
+): MoveReview {
   const best = before.lines[0];
   const bestCp = best.score.cp;
-  const playedCp = -(after.lines[0]?.score.cp ?? 0); // back to the mover's point of view
-  const cpLoss = Math.max(0, bestCp - playedCp);
+  const terminal = "result" in after ? after.result : null;
+  const reply = "lines" in after ? after.lines[0] : undefined;
+  // Back to the mover's point of view.
+  const playedCp = terminal === "checkmate" ? MATE_CP : terminal === "draw" ? 0 : -(reply?.score.cp ?? 0);
+  const replyMate = reply?.score.mate ?? null; // positive: the opponent mates
+  const allowsMate = replyMate !== null && replyMate > 0 ? replyMate : null;
+  const missedMate = best.score.mate !== null && best.score.mate > 0 && playedCp < MATE_CP / 2 ? best.score.mate : null;
+  const rawLoss = Math.max(0, bestCp - playedCp);
   const winPctLoss = Math.max(0, winPct(bestCp) - winPct(playedCp));
+
+  // Win chance is the main measure (as Lichess): dropping a rook when 10 up isn't a blunder.
   let classification: MoveClass =
     winPctLoss >= 30 ? "blunder" : winPctLoss >= 20 ? "mistake" : winPctLoss >= 10 ? "inaccuracy" : "good";
-  if (uci === best.uci || cpLoss <= 5) classification = "best";
+  // But win chance barely moves once a side is losing, so losing a rook or walking into
+  // mate there would pass as "good". A learner still needs to hear about it, so unless
+  // the mover is still clearly winning, big material losses count too.
+  if (playedCp < 300) {
+    const byCp: MoveClass =
+      rawLoss >= 500 ? "blunder" : rawLoss >= 300 ? "mistake" : rawLoss >= 200 ? "inaccuracy" : "good";
+    classification = worse(classification, byCp);
+  }
+  // Allowing a forced mate is always a blunder, unless every move did (then it's just losing).
+  if (allowsMate !== null && !(best.score.mate !== null && best.score.mate < 0)) classification = "blunder";
+  if (terminal === "checkmate" || uci === best.uci || rawLoss <= 5) classification = "best";
   if (inBook && classification !== "blunder" && classification !== "mistake") classification = "book";
+
+  const evalAfter =
+    terminal === "checkmate"
+      ? after.fen.split(" ")[1] === "w"
+        ? "0-1"
+        : "1-0"
+      : terminal === "draw"
+        ? "½-½"
+        : reply
+          ? formatWhiteScore(reply.score, after.fen)
+          : "?";
   return {
     san,
     classification,
     winPctLoss: Math.round(winPctLoss),
-    cpLoss: Math.round(cpLoss),
+    cpLoss: Math.round(Math.min(rawLoss, 2000)),
+    allowsMate: classification === "best" ? null : allowsMate,
+    missedMate: classification === "best" ? null : missedMate,
     bestSan: best.san,
     bestLine: best.pv.slice(0, 6),
+    replyLine: reply?.pv.slice(0, 6) ?? [],
     evalBefore: formatWhiteScore(best.score, before.fen),
-    evalAfter: after.lines[0] ? formatWhiteScore(after.lines[0].score, after.fen) : "?",
+    evalAfter,
   };
+}
+
+/** What a bad move cost, in words, e.g. "allows mate in 2" or "lost about 3.5 pawns of value". */
+export function describeLoss(r: MoveReview): string {
+  if (r.allowsMate !== null) return `allows checkmate in ${r.allowsMate}`;
+  if (r.evalAfter === "½-½") return "throws away the win: the game is drawn";
+  if (r.missedMate !== null) return `missed a forced mate in ${r.missedMate}`;
+  return `lost about ${(r.cpLoss / 100).toFixed(1)} pawns of value`;
 }
 
 // ---- Hanging pieces -----------------------------------------------------------
@@ -116,6 +176,8 @@ export interface Threat {
   line: string[];
   /** How much better the threatening side would be if allowed to play it, centipawns. */
   gainCp: number;
+  /** The threat is a forced mate in this many moves. */
+  mate: number | null;
 }
 
 /**
@@ -143,12 +205,15 @@ export async function findThreat(
   const best = a.lines[0];
   if (!best?.san) return null;
   const gainCp = best.score.cp - -current.lines[0].score.cp; // threatening side's view: with the move vs now
-  return { by: parts[1] as Color, san: best.san, line: best.pv.slice(0, 4), gainCp: Math.round(gainCp) };
+  const mate = best.score.mate !== null && best.score.mate > 0 ? best.score.mate : null;
+  return { by: parts[1] as Color, san: best.san, line: best.pv.slice(0, 4), gainCp: Math.round(gainCp), mate };
 }
 
 export function describeThreat(t: Threat | null): string {
   if (!t) return "No threat check (side to move is in check).";
   if (t.gainCp < 80) return `${SIDE(t.by)} has no serious threat.`;
+  if (t.mate !== null)
+    return `${SIDE(t.by)} threatens ${t.mate === 1 ? `checkmate with ${t.san}` : `a forced mate in ${t.mate} starting ${t.san}`} (line: ${t.line.join(" ")}).`;
   return `${SIDE(t.by)} threatens ${t.san} (worth about ${(t.gainCp / 100).toFixed(1)} pawns; line: ${t.line.join(" ")}).`;
 }
 
