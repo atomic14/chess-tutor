@@ -1,0 +1,129 @@
+// The student's recurring patterns across games: which tactics keep catching them out,
+// and which they keep missing. Stored locally as JSON (CHESS_TUTOR_HOME, default ~/.chess-tutor).
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export interface MistakeRecord {
+  game: string;
+  date: string;
+  move: string;
+  classification: string;
+  /** Tactics the opponent's refutation used, e.g. "fork". */
+  motifs: string[];
+  /** Tactics the student's best move had and they missed. */
+  missed: string[];
+  best: string;
+}
+
+export interface GameRecord {
+  id: string;
+  date: string;
+  color: "w" | "b";
+  level: number;
+  result: string | null;
+}
+
+interface ProfileData {
+  version: 1;
+  games: GameRecord[];
+  mistakes: MistakeRecord[];
+}
+
+const MAX_GAMES = 200;
+const MAX_MISTAKES = 1000;
+
+const file = () => path.join(process.env.CHESS_TUTOR_HOME ?? path.join(os.homedir(), ".chess-tutor"), "profile.json");
+
+export class Profile {
+  private data: ProfileData = { version: 1, games: [], mistakes: [] };
+  private loadedFrom: string | null = null;
+
+  private load() {
+    const f = file();
+    if (this.loadedFrom === f) return;
+    this.loadedFrom = f;
+    try {
+      const d = JSON.parse(fs.readFileSync(f, "utf-8")) as ProfileData;
+      if (d.version === 1) this.data = { version: 1, games: d.games ?? [], mistakes: d.mistakes ?? [] };
+    } catch {
+      this.data = { version: 1, games: [], mistakes: [] };
+    }
+  }
+
+  private save() {
+    const f = file();
+    try {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(`${f}.tmp`, JSON.stringify(this.data));
+      fs.renameSync(`${f}.tmp`, f);
+    } catch (e) {
+      console.error("[chess-tutor] couldn't save the student profile:", e);
+    }
+  }
+
+  startGame(g: Omit<GameRecord, "date" | "result">) {
+    this.load();
+    this.data.games.push({ ...g, date: new Date().toISOString(), result: null });
+    this.data.games = this.data.games.slice(-MAX_GAMES);
+    this.save();
+  }
+
+  finishGame(id: string, result: string) {
+    this.load();
+    const g = this.data.games.find((x) => x.id === id);
+    if (!g || g.result === result) return;
+    g.result = result;
+    this.save();
+  }
+
+  recordMistake(m: Omit<MistakeRecord, "date">) {
+    this.load();
+    this.data.mistakes.push({ ...m, date: new Date().toISOString() });
+    this.data.mistakes = this.data.mistakes.slice(-MAX_MISTAKES);
+    this.save();
+  }
+
+  /** Mistakes from the last `games` games, most recent last. */
+  recent(games = 10): { games: GameRecord[]; mistakes: MistakeRecord[] } {
+    this.load();
+    const gs = this.data.games.slice(-games);
+    const ids = new Set(gs.map((g) => g.id));
+    return { games: gs, mistakes: this.data.mistakes.filter((m) => ids.has(m.game)) };
+  }
+
+  /** The recurring patterns, in words, or null if there isn't enough history. */
+  summary(games = 10, excludeGame?: string): string | null {
+    const { games: gs, mistakes: all } = this.recent(games);
+    const mistakes = all.filter((m) => m.game !== excludeGame);
+    const played = gs.filter((g) => g.id !== excludeGame).length;
+    if (!mistakes.length || played < 1) return null;
+    const tally = (key: "motifs" | "missed") => {
+      const counts = new Map<string, { n: number; games: Set<string>; example: MistakeRecord }>();
+      for (const m of mistakes)
+        for (const t of new Set(m[key])) {
+          const c = counts.get(t) ?? { n: 0, games: new Set(), example: m };
+          c.n++;
+          c.games.add(m.game);
+          c.example = m;
+          counts.set(t, c);
+        }
+      return [...counts.entries()].filter(([, c]) => c.n >= 2).sort((a, b) => b[1].n - a[1].n);
+    };
+    const fell = tally("motifs").slice(0, 4);
+    const missed = tally("missed").slice(0, 3);
+    if (!fell.length && !missed.length) return null;
+    const lines = [
+      `Student profile, last ${played} game${played === 1 ? "" : "s"} (${mistakes.length} inaccuracies or worse):`,
+    ];
+    for (const [t, c] of fell)
+      lines.push(
+        `- Fell for: ${t}, ${c.n} times in ${c.games.size} game${c.games.size === 1 ? "" : "s"} (latest: ${c.example.move}, best was ${c.example.best})`,
+      );
+    for (const [t, c] of missed)
+      lines.push(
+        `- Missed their own: ${t}, ${c.n} times (latest: played ${c.example.move} instead of ${c.example.best})`,
+      );
+    return lines.join("\n");
+  }
+}

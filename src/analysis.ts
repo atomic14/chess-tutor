@@ -2,6 +2,7 @@
 // Claude explains; these functions supply the ground truth.
 import { Chess, type Color, type PieceSymbol, type Square } from "chess.js";
 import { type Analysis, formatWhiteScore, type Stockfish } from "./engine.js";
+import { lineTactics } from "./tactics.js";
 
 const VALUE: Record<PieceSymbol, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
 const NAME: Record<PieceSymbol, string> = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
@@ -32,6 +33,11 @@ export interface MoveReview {
   bestLine: string[];
   /** The opponent's best reply line after the move: the refutation, for the coach. */
   replyLine: string[];
+  /** For a bad move: what the refutation does, in words, and the tactics involved. */
+  refutation: string | null;
+  motifs: string[];
+  /** For a bad move: tactics the best move had (e.g. a fork the student missed). */
+  missed: string[];
   evalBefore: string;
   evalAfter: string;
 }
@@ -93,7 +99,25 @@ export function reviewMove(
         : reply
           ? formatWhiteScore(reply.score, after.fen)
           : "?";
+  const bad = classification === "inaccuracy" || classification === "mistake" || classification === "blunder";
+  const reveal =
+    bad && "lines" in after
+      ? lineTactics(
+          after.fen,
+          reply?.pv ?? [],
+          new Chess(before.fen).move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }),
+        )
+      : null;
+  const motifs = [...(reveal?.motifs ?? [])];
+  if (allowsMate !== null && !motifs.includes("checkmate")) motifs.unshift("allowed mate");
+  if (terminal === "draw" && bad) motifs.unshift("threw away the win");
+  const missedTactics = bad ? lineTactics(before.fen, best.pv.slice(0, 3)) : null;
+  const missed = [...(missedTactics?.motifs ?? [])];
+  if (missedMate !== null && bad && !missed.includes("checkmate")) missed.unshift("checkmate");
   return {
+    refutation: reveal?.text ?? null,
+    motifs,
+    missed,
     san,
     classification,
     winPctLoss: Math.round(winPctLoss),

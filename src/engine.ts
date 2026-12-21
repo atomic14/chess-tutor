@@ -178,22 +178,35 @@ export { LEVELS, levelInfo, type StrengthLevel } from "./levels.js";
 
 import type { StrengthLevel } from "./levels.js";
 
-/** Pick a move from an analysis according to a strength level. */
-export function chooseMove(analysis: Analysis, level: StrengthLevel, rand = Math.random): EngineLine {
-  const lines = analysis.lines.filter((l) => l.uci);
-  if (lines.length === 1 || level.temperatureCp <= 0) return lines[0];
+/**
+ * How likely the strength model is to play each line of an analysis (same order, sums to 1).
+ * Lines without a move get 0.
+ */
+export function choiceWeights(analysis: Analysis, level: StrengthLevel): number[] {
+  const lines = analysis.lines;
+  if (!lines.length) return [];
+  if (lines.filter((l) => l.uci).length === 1 || level.temperatureCp <= 0)
+    return lines.map((_, i) => (i === 0 ? 1 : 0));
   // Never pass up a forced mate it has found, and never walk into a quick mate if avoidable:
   // even beginners notice "mate in 1".
   const best = lines[0].score.cp;
   const weights = lines.map((l) => {
+    if (!l.uci) return 0;
     const loss = Math.max(0, best - l.score.cp);
     if (l.score.mate !== null && l.score.mate < 0 && l.score.mate > -2 && best > -MATE / 2) return 0;
     return Math.exp(-Math.min(loss, 2000) / level.temperatureCp);
   });
-  let r = rand() * weights.reduce((a, b) => a + b, 0);
-  for (let i = 0; i < lines.length; i++) {
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  return weights.map((w) => w / total);
+}
+
+/** Pick a move from an analysis according to a strength level. */
+export function chooseMove(analysis: Analysis, level: StrengthLevel, rand = Math.random): EngineLine {
+  const weights = choiceWeights(analysis, level);
+  let r = rand();
+  for (let i = 0; i < weights.length; i++) {
     r -= weights[i];
-    if (r <= 0) return lines[i];
+    if (r <= 0 && weights[i] > 0) return analysis.lines[i];
   }
-  return lines[0];
+  return analysis.lines[0];
 }

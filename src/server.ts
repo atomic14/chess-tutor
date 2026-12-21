@@ -17,10 +17,11 @@ import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from "@model
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { describeAnalysis, describeLoose, describeThreat, loosePieces } from "./analysis.js";
+import { describeAnalysis, describeLoose, describeLoss, describeThreat, loosePieces } from "./analysis.js";
 import { formatWhiteScore, LEVELS, levelInfo } from "./engine.js";
 import type { Arrow, Highlight } from "./game.js";
 import { describeOpening, OpeningBook } from "./openings.js";
+import { describePins, findPins } from "./tactics.js";
 import { Speech, VOICES } from "./tts.js";
 import { type CoachEvent, Tutor } from "./tutor.js";
 
@@ -71,6 +72,8 @@ function applySettings(s: Record<string, unknown>) {
 let boardUrl = "(board server not started)";
 
 const INSTRUCTIONS = `You are a patient chess tutor for a beginner who knows the rules. The chess-tutor server holds the game and runs Stockfish; never rely on your own reading of the board — use the facts the server gives you (get_state, analyse_position, check_threats, review_last_move, opening_info). Never claim a tactic or evaluation the tools don't support.
+Before you suggest a move, or say what a move does or allows, check it with try_move: it gives the verdict, the opponent's best answer, the tactic involved and anything left hanging. Don't describe material from memory: events give a Material line. After a mistake, events tell you (privately) what the refutation does and how likely the opponent at this level is to find it; base your hint on that. "Critical moment" notes mean only one move holds (or a mate is there): don't give the move away, but a word of warning fits. Pins are listed separately from hanging pieces.
+When a game ends, or the student asks how it went, call review_game and summarise the turning points in a few sentences. Events may include a student profile of recurring patterns from earlier games (also available from student_profile): when one comes up, mention it's a habit worth watching, once.
 
 The student plays on a board UI (a browser page, or an inline MCP App view). In Claude Code, their actions arrive as <channel source="chess-tutor" event="..."> messages:
 - event="move": the student moved and the engine replied. The event includes a review of the student's move (book / best / good / inaccuracy / mistake / blunder, with the engine's best move), hanging pieces, the opponent's threat, the opening, and the position. Respond via the coach_say tool so it appears beside the board:
@@ -240,10 +243,54 @@ server.registerTool(
   "check_threats",
   {
     description:
-      "Hanging pieces for both sides, and what the side NOT to move is threatening (found by letting them move twice).",
+      "Hanging pieces and pins for both sides, and what the side NOT to move is threatening (found by letting them move twice).",
     inputSchema: z.object({}),
   },
-  async () => text(`${describeLoose(loosePieces(game.fen))}\n${describeThreat(await tutor.threat())}`),
+  async () => {
+    const pins = findPins(game.fen);
+    return text(
+      `${describeLoose(loosePieces(game.fen))}\n${pins.length ? `Pins:\n${describePins(pins)}\n` : ""}${describeThreat(await tutor.threat())}`,
+    );
+  },
+);
+
+server.registerTool(
+  "try_move",
+  {
+    description:
+      "Check a candidate move without playing it: the engine's verdict, the opponent's best answer and the tactic behind it, and anything the move leaves hanging or pinned. Use it before suggesting a move or explaining what one does. Defaults to the current position.",
+    inputSchema: z.object({
+      move: z.string().describe("The move in SAN, e.g. Nf3, exd5, O-O, e8=Q"),
+      fen: z.string().optional(),
+    }),
+  },
+  async ({ move, fen }) => {
+    try {
+      return text(await tutor.tryMove(move, fen));
+    } catch (e) {
+      return errorResult(e);
+    }
+  },
+);
+
+server.registerTool(
+  "review_game",
+  {
+    description:
+      "Review the student's game so far: move-quality counts, the turning points with the best moves and the tactics behind them, mistakes they took back, the themes of the game, the evaluation along the way, and their recurring patterns from earlier games.",
+    inputSchema: z.object({}),
+  },
+  async () => text(tutor.reviewGame()),
+);
+
+server.registerTool(
+  "student_profile",
+  {
+    description:
+      "The student's recurring patterns over recent games: tactics they keep falling for and ones they keep missing, with examples.",
+    inputSchema: z.object({ games: z.number().int().min(1).max(100).default(10) }),
+  },
+  async ({ games }) => text(tutor.profile.summary(games) ?? "Not enough history yet: no pattern has come up twice."),
 );
 
 server.registerTool(
@@ -257,7 +304,7 @@ server.registerTool(
     if (!r) return text("No reviewed move yet.");
     return {
       ...text(
-        `${r.san}: ${r.classification} (lost ${(r.cpLoss / 100).toFixed(1)} pawns, ${r.winPctLoss}% win chance). Best: ${r.bestSan} (${r.bestLine.join(" ")}). Eval ${r.evalBefore} -> ${r.evalAfter}.`,
+        `${r.san}: ${r.classification} (${describeLoss(r)}, ${r.winPctLoss}% win chance). Best: ${r.bestSan} (${r.bestLine.join(" ")}). Eval ${r.evalBefore} -> ${r.evalAfter}.${r.refutation ? ` Refutation: ${r.refutation}.` : ""}${r.missed.length ? ` The best move had: ${r.missed.join(", ")}.` : ""}`,
       ),
       structuredContent: r as unknown as Record<string, unknown>,
     };

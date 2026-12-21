@@ -154,6 +154,12 @@ export class Game {
   quality: (MoveClass | null)[] = [];
   /** Centipawns lost by each half-move, by ply index (student moves only). */
   lossCp: (number | null)[] = [];
+  /** The full review of each student move, by ply index. */
+  reviews: (MoveReview | null)[] = [];
+  /** Bad moves the student took back, so the game review can still talk about them. */
+  retried: { ply: number; review: MoveReview }[] = [];
+  /** Identifies this game in the student's profile. */
+  gameId = "";
   /** Evaluations seen so far, by FEN (White's view). */
   evalByFen = new Map<string, string>();
   private lastMove: { from: Square; to: Square } | null = null;
@@ -197,6 +203,9 @@ export class Game {
     this.evalText = null;
     this.quality = [];
     this.lossCp = [];
+    this.reviews = [];
+    this.retried = [];
+    this.gameId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     this.evalByFen.clear();
     this.bump();
   }
@@ -236,6 +245,12 @@ export class Game {
       if (!m) break;
       undone.unshift(m.san);
     }
+    for (let i = target; i < this.reviews.length; i++) {
+      const r = this.reviews[i];
+      if (r && ["inaccuracy", "mistake", "blunder"].includes(r.classification))
+        this.retried.push({ ply: i, review: r });
+    }
+    this.reviews.length = Math.min(this.reviews.length, target);
     this.quality.length = Math.min(this.quality.length, target);
     this.lossCp.length = Math.min(this.lossCp.length, target);
     this.waiting = null;
@@ -246,6 +261,18 @@ export class Game {
     this.review = null;
     this.bump();
     return undone;
+  }
+
+  /** The move `back` half-moves before the last one (0 = the last move). */
+  moveBack(back = 0): Move | undefined {
+    return this.chess.history({ verbose: true }).at(-1 - back);
+  }
+
+  /** The move at ply index `i` with its number, e.g. "12.Nf3" or "12...Nc6". */
+  moveLabel(i: number, san: string): string {
+    const parts = this.startFen.split(" ");
+    const n = Number(parts[5] ?? 1) + Math.floor((i + (parts[1] === "b" ? 1 : 0)) / 2);
+    return `${n}${this.turnAt(i) === "w" ? "." : "..."}${san}`;
   }
 
   /** The ply to rewind to for "take back": the student's previous turn. */

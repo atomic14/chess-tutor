@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, test } from "node:test";
 import { Chess } from "chess.js";
 import { loosePieces } from "../src/analysis.js";
 import { type Analysis, chooseMove, levelInfo } from "../src/engine.js";
 import { OpeningBook } from "../src/openings.js";
 import { Tutor } from "../src/tutor.js";
+
+// Keep the student profile out of the real home directory.
+process.env.CHESS_TUTOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "chess-tutor-test-"));
 
 const book = new OpeningBook();
 const tutor = await Tutor.create(book);
@@ -231,4 +237,99 @@ test("material balance is spelled out for the coach", async () => {
     "White is up 1 (Black has 1 bishop more, White has 1 knight more, White has 1 pawn more)",
   );
   assert.match(tutor.game.describe(), /^Material: /m);
+});
+
+// ---- tactics, try_move, critical moments, game review, profile ----------------
+
+test("tactics: a knight check that forks and uncovers an attack on the queen", async () => {
+  const { moveEffect, describeEffect } = await import("../src/tactics.js");
+  // From a real game: after 16...Rhe8?, Nd6+ checks, forks rook and queen, and uncovers Qd3 on f5.
+  const e = moveEffect("2krr3/ppp2ppp/8/5q2/3PNb2/3Q4/PPP2PPP/R4RK1 w - - 5 17", "Nd6+");
+  assert.ok(e.check && e.fork);
+  assert.deepEqual(e.motifs, ["fork", "discovered attack"]);
+  assert.match(describeEffect(e), /uncovers an attack by the queen on d3 on the queen on f5/);
+});
+
+test("tactics: pins to the king are found", async () => {
+  const { findPins } = await import("../src/tactics.js");
+  const pins = findPins("1b2k3/1pr2p1p/2r3p1/3Nq3/8/Q5P1/PP3P1P/4RRK1 b - - 6 30");
+  assert.ok(pins.some((p) => p.pinned.square === "e5" && p.by.square === "e1" && p.to.piece === "k"));
+});
+
+test("try_move: checks a candidate without changing the game", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  const before = tutor.game.fen;
+  const text = await tutor.tryMove("Qxf7+");
+  assert.equal(tutor.game.fen, before);
+  assert.match(text, /Verdict: blunder/);
+  assert.match(text, /Opponent's best answer: Kxf7/);
+  await assert.rejects(tutor.tryMove("Qh8"), /isn't legal/);
+});
+
+test("a forced mate on the board is flagged as a critical moment", async () => {
+  const ev = await tutor.newGame("w", "k7/8/1K6/8/8/8/8/2Q5 w - - 0 1");
+  assert.match(ev.text, /Critical moment: the student has a forced mate in 1/);
+});
+
+test("after a mistake the coach learns the tactic and how likely the opponent is to punish it", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  tutor.updateSettings({ coachMode: "turn", level: 5 });
+  const ev = await tutor.playerMove("f3", "f7");
+  assert.match(ev.text, /What it does: Kxf7: king e8-f7, taking the queen on f7/);
+  assert.match(ev.text, /At level 5 \(Improving\) the opponent finds a reply that punishes this/);
+});
+
+test("game review lists turning points and moves that were taken back", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  tutor.updateSettings({ coachMode: "turn" });
+  await tutor.playerMove("f3", "f7"); // blunder, opponent waits
+  await tutor.takeback();
+  await tutor.playerMove("f1", "c4");
+  const text = tutor.reviewGame();
+  assert.match(text, /Taken back and retried/);
+  assert.match(text, /3\.Qxf7\+ \(blunder/);
+});
+
+test("profile: recurring motifs across games are summarised", async () => {
+  const { Profile } = await import("../src/profile.js");
+  const prev = process.env.CHESS_TUTOR_HOME;
+  process.env.CHESS_TUTOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "chess-tutor-profile-"));
+  try {
+    const p = new Profile();
+    for (const id of ["g1", "g2"]) {
+      p.startGame({ id, color: "b", level: 5 });
+      p.recordMistake({
+        game: id,
+        move: "20...b6",
+        classification: "blunder",
+        motifs: ["fork"],
+        missed: [],
+        best: "Re7",
+      });
+    }
+    p.startGame({ id: "g3", color: "b", level: 5 });
+    const s = new Profile().summary(10, "g3"); // a fresh instance reads it back from disk
+    assert.match(s ?? "", /Fell for: fork, 2 times in 2 games/);
+  } finally {
+    process.env.CHESS_TUTOR_HOME = prev;
+  }
+});
+
+test("tactics: taking back after a trade is a recapture, taking an undefended queen isn't", async () => {
+  const { moveEffect } = await import("../src/tactics.js");
+  // 1.e4 e5 2.Qh5 Nc6 3.Qxf7+?: Kxf7 wins the queen, it isn't just a recapture.
+  const f7 = moveEffect("r1bqkbnr/pppp1Qpp/2n5/4p3/4P3/8/PPPP1PPP/RNB1KBNR b KQkq - 0 3", "Kxf7", {
+    to: "f7",
+    captured: "p",
+  });
+  assert.ok(!f7.recapture);
+  assert.ok(f7.motifs.includes("hanging piece"));
+  // Queen trade on d4: Nxd4 is a recapture.
+  const d4 = moveEffect(
+    "rnb1kbnr/pppp1ppp/8/4p3/3QP3/5N2/PPP2PPP/RNB1KB1R w KQkq - 0 4".replace("3QP3", "3qP3"),
+    "Nxd4",
+    { to: "d4", captured: "q" },
+  );
+  assert.ok(d4.recapture);
+  assert.ok(!d4.motifs.includes("hanging piece"));
 });
