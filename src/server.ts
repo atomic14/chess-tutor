@@ -20,10 +20,11 @@ import { z } from "zod";
 import { describeAnalysis, describeLoose, describeLoss, describeThreat, loosePieces } from "./analysis.js";
 import { formatWhiteScore, LEVELS, levelInfo } from "./engine.js";
 import type { Arrow, Highlight } from "./game.js";
+import { CoachInbox } from "./inbox.js";
 import { describeOpening, OpeningBook } from "./openings.js";
 import { describePins, findPins } from "./tactics.js";
 import { Speech, VOICES } from "./tts.js";
-import { type CoachEvent, Tutor } from "./tutor.js";
+import { Tutor } from "./tutor.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const BOARD_HTML = path.join(ROOT, "dist", "board.html");
@@ -94,6 +95,7 @@ The student chooses when they hear from you, and the server only sends the event
 - "ask" (Only when I ask): only questions.
 In step, turn and mistakes, the opponent waits after a mistake so you can explain first. When a game starts, describe the current mode accurately in its own terms (e.g. for "turn": "I'll comment once your opponent has replied"), and mention they can change it under the cog, Coach comments; "step" is best for a complete beginner.
 Openings: each event includes the opening name, ECO code, whether the game is still in book, and book continuations. Name the opening when it becomes recognisable, explain its idea simply, and when the student leaves book, say so and whether it matters (at this level, sound principles matter more than memorised theory).
+If the student moves again before you comment, coach_say doesn't show your message: it returns the latest event instead. Comment on that one only, and don't mention the skipped comment.
 coach_say messages may be read aloud to the student, so write them to be heard: plain sentences, no markdown or lists, and keep them short.
 Use coach_say's arrows/highlights to point at squares. Keep the terminal reply minimal: the student is looking at the board.`;
 
@@ -118,34 +120,32 @@ async function pushToClaude(content: string, meta: Record<string, string>) {
   }
 }
 
-async function deliver(ev: CoachEvent) {
-  if (ev.notify) await pushToClaude(ev.text, ev.meta);
-}
+const inbox = new CoachInbox(pushToClaude);
 
 // When the game moves on, commentary still waiting to be spoken is out of date: drop it,
 // so it doesn't hold up speech for the next comment.
 async function handlePlayerMove(from: string, to: string, promotion?: string) {
   speech.cancelQueued();
-  await deliver(await tutor.playerMove(from, to, promotion));
+  await inbox.run(() => tutor.playerMove(from, to, promotion));
 }
 
 async function handleNewGame(color: "w" | "b", fen?: string) {
   speech.cancelQueued();
-  await deliver(await tutor.newGame(color, fen));
+  await inbox.run(() => tutor.newGame(color, fen));
 }
 
 async function handleContinue() {
   speech.cancelQueued();
-  await deliver(await tutor.continue());
+  await inbox.run(() => tutor.continue());
 }
 
 async function handleRewind(ply?: number) {
   speech.cancelQueued();
-  await deliver(await (ply === undefined ? tutor.takeback() : tutor.rewind(ply)));
+  await inbox.run(() => (ply === undefined ? tutor.takeback() : tutor.rewind(ply)));
 }
 
 async function handleQuestion(text: string) {
-  await pushToClaude(`Student asks: ${text}\n\n${game.describe()}`, { event: "question" });
+  await inbox.question(`Student asks: ${text}\n\n${game.describe()}`);
 }
 
 const SettingsSchema = z.object({
@@ -348,6 +348,7 @@ server.registerTool(
       if (level) tutor.updateSettings({ level });
       speech.cancelQueued();
       await tutor.newGame(color === "white" ? "w" : "b", fen);
+      inbox.clear();
       return stateResult();
     } catch (e) {
       return errorResult(e);
@@ -364,7 +365,9 @@ server.registerTool(
   },
   async () => {
     speech.cancelQueued();
-    return text((await tutor.continue()).text);
+    const ev = await tutor.continue();
+    inbox.clear();
+    return text(ev.text);
   },
 );
 
@@ -376,7 +379,9 @@ server.registerTool(
   },
   async () => {
     speech.cancelQueued();
-    return text((await tutor.takeback()).text);
+    const ev = await tutor.takeback();
+    inbox.clear();
+    return text(ev.text);
   },
 );
 
@@ -389,7 +394,9 @@ server.registerTool(
   },
   async ({ ply }) => {
     speech.cancelQueued();
-    return text((await tutor.rewind(ply)).text);
+    const ev = await tutor.rewind(ply);
+    inbox.clear();
+    return text(ev.text);
   },
 );
 
@@ -425,7 +432,14 @@ server.registerTool(
     }),
   },
   async ({ message, arrows, highlights }) => {
-    game.say(message, arrows as Arrow[] | undefined, highlights as Highlight[] | undefined);
+    const verdict = await inbox.comment();
+    if (!verdict.show)
+      return text(
+        `NOT shown: the student has moved on since the event you were answering. Don't comment on the old position. Call coach_say again about this latest event instead:\n\n${verdict.latest}`,
+      );
+    // Arrows and highlights only make sense on the position they were chosen for.
+    if (verdict.moved) game.say(message);
+    else game.say(message, arrows as Arrow[] | undefined, highlights as Highlight[] | undefined);
     prefetchSpeech(message);
     return text("Shown on the board.");
   },
