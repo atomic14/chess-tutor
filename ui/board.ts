@@ -6,6 +6,7 @@ import { App } from "@modelcontextprotocol/ext-apps";
 import { Chess, type Square } from "chess.js";
 import type { Arrow, GameSnapshot, Settings } from "../src/game.js";
 import { LEVELS } from "../src/levels.js";
+import type { Explored, LinePly, ShownLine } from "../src/lines.js";
 
 // cburnett piece set (Colin M.L. Burnett; GPLv2+ / BSD / CC BY-SA 3.0), via lichess-org/lila.
 // Inlined into the bundle so the board works offline and in sandboxed MCP App hosts.
@@ -26,7 +27,10 @@ interface Backend {
   continue(): Promise<GameSnapshot>;
   rewind(ply: number): Promise<GameSnapshot>;
   settings(s: Partial<Settings>): Promise<GameSnapshot>;
-  ask(text: string, s: GameSnapshot): Promise<string>;
+  ask(text: string, s: GameSnapshot, exploring?: { ply: number; moves: string[] }): Promise<string>;
+  hint(s: GameSnapshot): Promise<string>;
+  /** Try a move (or, without one, the best move) in any position, leaving the game alone. */
+  explore(fen: string, move?: Sq): Promise<Explored>;
   /** A playable URL for one part (sentence) of a coach message's audio. */
   speechUrl(id: number, part: number, voiceKey: string): Promise<string>;
   /** Call `onChange` whenever the server's state changes (push), if supported. */
@@ -56,10 +60,15 @@ function browserBackend(token: string): Backend {
     continue: () => call("/api/continue", {}),
     rewind: (ply) => call("/api/rewind", { ply }),
     settings: (s) => call("/api/settings", s),
-    ask: async (text) => {
-      await call("/api/ask", { text });
+    ask: async (text, _s, exploring) => {
+      await call("/api/ask", { text, exploring });
       return "Sent to your coach.";
     },
+    hint: async () => {
+      await call("/api/hint", {});
+      return "Asked your coach for a hint.";
+    },
+    explore: (fen, move) => call("/api/explore", { fen, move }),
     // <audio> can't send headers, so the token goes in the query string (the server accepts either).
     // voiceKey (voice + speed) is only there so the browser's cached audio changes with the settings.
     speechUrl: async (id, part, voiceKey) =>
@@ -96,6 +105,17 @@ async function appBackend(): Promise<Backend> {
     syncContext(s);
     return s;
   };
+  const ask = async (text: string, s: GameSnapshot, exploring?: { ply: number; moves: string[] }) => {
+    await syncContext(s);
+    const where = exploring ? `; exploring from half-move ${exploring.ply}: ${exploring.moves.join(" ") || "-"}` : "";
+    const r = await app.sendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `${text}\n\n(Position: ${s.fen}; moves: ${s.history.join(" ") || "none"}${where})` },
+      ],
+    });
+    return r.isError ? "Claude didn't accept the message." : "Sent. You may need to confirm it in the chat.";
+  };
   return {
     name: "MCP App board",
     pollMs: 2000,
@@ -110,14 +130,9 @@ async function appBackend(): Promise<Backend> {
     continue: () => withSync(tool("ui_continue")),
     rewind: (ply) => withSync(tool("ui_rewind", { ply })),
     settings: (s) => tool("ui_settings", s),
-    ask: async (text, s) => {
-      await syncContext(s);
-      const r = await app.sendMessage({
-        role: "user",
-        content: [{ type: "text", text: `${text}\n\n(Position: ${s.fen}; moves: ${s.history.join(" ") || "none"})` }],
-      });
-      return r.isError ? "Claude didn't accept the message." : "Sent. You may need to confirm it in the chat.";
-    },
+    ask,
+    hint: (s) => ask("Can I have a hint?", s),
+    explore: async (fen, move) => (await tool("ui_explore", { fen, move })) as unknown as Explored,
     openLink: (url) => void app.openLink({ url }).catch(() => {}),
     speechUrl: async (id, part) => {
       const r = await app.callServerTool({ name: "ui_speech", arguments: { id, part } });
@@ -153,6 +168,30 @@ let coachTimer: ReturnType<typeof setTimeout> | undefined;
 let previewArrow: Arrow | null = null; // hovering a book move
 /** Ply being browsed (0 = start position), or null when showing the live game. */
 let viewPly: number | null = null;
+
+/** Moves on the board that aren't part of the game: a line being shown, or the student exploring. */
+interface Branch {
+  title: string;
+  startFen: string;
+  /** Half-moves of the real game before the branch starts; null for a line that doesn't say. */
+  ply: number | null;
+  plies: LinePly[];
+  /** Half-moves of the branch on the board. */
+  at: number;
+  /** How the line ends, once it's been played through. */
+  result: string | null;
+  /** The student is choosing the moves (rather than watching a line). */
+  exploring: boolean;
+  /** The real position when this opened: if the game changes, the branch closes. */
+  gameFen: string;
+}
+let branch: Branch | null = null;
+let playTimer: ReturnType<typeof setTimeout> | undefined;
+let exploreBusy = false;
+let exploreNote = "";
+/** Moves tried while exploring, by the position they were tried in. */
+const tried = new Map<string, Explored[]>();
+const LINE_STEP_MS = 1300;
 
 const THEMES: Record<string, [string, string]> = {
   brown: ["#f0d9b5", "#b58863"],
@@ -414,7 +453,8 @@ function clearBoardMarks() {
   for (const e of boardEl.querySelectorAll(".att, .def, .focus")) e.classList.remove("att", "def", "focus");
 }
 
-const isBrowsing = () => viewPly !== null && !!state && viewPly < state.plies.length;
+/** Showing something other than the live position. */
+const isBrowsing = () => branch !== null || (viewPly !== null && !!state && viewPly < state.plies.length);
 
 /** Show "Coach is thinking…" until a coach message newer than `afterId` arrives, or give up after 90s. */
 function waitForCoach(afterId: number) {
@@ -501,16 +541,26 @@ function render(opts: { preview?: Sq; animate?: Sq | null; thinking?: boolean } 
   if (!state) return;
   const s = state;
   if (viewPly !== null && viewPly >= s.plies.length) viewPly = null; // caught up with the game
+  if (branch && branch.gameFen !== s.fen) closeBranch(); // the game moved on
   const browsing = isBrowsing();
   const flip = s.playerColor === "b";
-  const viewed = browsing ? (viewPly! > 0 ? s.plies[viewPly! - 1] : null) : undefined;
-  const shownFen = browsing ? (viewed?.fen ?? s.startFen) : s.fen;
+  const viewed: { from: Square; to: Square; san: string; fen: string; eval?: string | null } | null | undefined = branch
+    ? branch.at > 0
+      ? branch.plies[branch.at - 1]
+      : null
+    : browsing
+      ? viewPly! > 0
+        ? s.plies[viewPly! - 1]
+        : null
+      : undefined;
+  const shownFen = browsing ? (viewed?.fen ?? branch?.startFen ?? s.startFen) : s.fen;
   const pieces = parseFen(shownFen);
   if (opts.preview) previewMove(pieces, opts.preview);
   const lastMove = browsing ? (viewed ? { from: viewed.from, to: viewed.to } : null) : (opts.preview ?? s.lastMove);
-  const targets = selected && !opts.preview && !browsing ? (s.legalMoves[selected] ?? []) : [];
+  const targets = selected && !opts.preview ? (legalTargets()[selected] ?? []) : [];
   const hl = new Map<string, string>(browsing ? [] : s.highlights.map((h) => [h.square, h.color ?? "#e05a4a"]));
-  boardEl.classList.toggle("browsing", browsing);
+  boardEl.classList.toggle("browsing", browsing && !branch);
+  boardEl.classList.toggle("exploring", branch !== null);
 
   for (const e of boardEl.querySelectorAll(".sq")) e.remove();
   if (tipFor && boardEl.contains(tipFor)) hideTip();
@@ -557,19 +607,20 @@ function render(opts: { preview?: Sq; animate?: Sq | null; thinking?: boolean } 
   drawArrows();
   if (opts.animate) {
     slide(opts.animate, flip);
-    const san = s.plies.at(-1)?.san;
+    const san = branch ? viewed?.san : s.plies.at(-1)?.san;
     if (san) moveSound(kindOfSan(san), (SLIDE_MS / 1000) * 0.85); // as it lands
-    if (s.gameOver) gameOverSound(s, SLIDE_MS / 1000 + 0.2);
+    if (s.gameOver && !branch) gameOverSound(s, SLIDE_MS / 1000 + 0.2);
   }
 
   renderPlayers(s, pieces, !!opts.preview || !!opts.thinking);
   renderReview(s, !!opts.preview || browsing);
-  renderEval(s, browsing ? (viewed ? viewed.eval : s.startEval) : s.eval);
+  renderEval(s, branch ? branchEval() : browsing ? (viewed ? (viewed.eval ?? null) : s.startEval) : s.eval);
   renderOpening(s, !!opts.preview);
   renderCoach(s);
   speakNew(s);
   renderMoveList(s);
   renderBrowse(s);
+  renderBranch(s);
   renderWaiting(s, !!opts.thinking);
   scheduleAutoContinue();
   renderSettings(s);
@@ -867,7 +918,7 @@ function renderMoveList(s: GameSnapshot) {
 }
 
 function renderBrowse(s: GameSnapshot) {
-  const browsing = isBrowsing();
+  const browsing = isBrowsing() && !branch;
   $("viewing").classList.toggle("hidden", !browsing);
   if (browsing) {
     const p = viewPly!;
@@ -875,15 +926,231 @@ function renderBrowse(s: GameSnapshot) {
       p === 0 ? "the start position" : `after ${Math.ceil(p / 2)}${p % 2 === 1 ? "." : "..."}${s.plies[p - 1].san}`;
     $("viewing-text").textContent = `Viewing ${label}`;
   }
-  const at = viewPly ?? s.plies.length;
+  const at = position();
+  const atEnd = branch ? at === branch.plies.length : !browsing;
   $<HTMLButtonElement>("nav-start").disabled = at === 0;
   $<HTMLButtonElement>("nav-prev").disabled = at === 0;
-  $<HTMLButtonElement>("nav-next").disabled = !browsing;
-  $<HTMLButtonElement>("nav-end").disabled = !browsing;
+  $<HTMLButtonElement>("nav-next").disabled = atEnd;
+  $<HTMLButtonElement>("nav-end").disabled = atEnd;
+}
+
+/** Half-moves shown: of the branch if there is one, otherwise of the game. */
+const position = () => branch?.at ?? viewPly ?? state?.plies.length ?? 0;
+
+/** The navigation buttons and arrow keys: through the branch if there is one, otherwise the game. */
+function goTo(ply: number) {
+  if (!branch) return browseTo(ply);
+  pauseLine();
+  showBranchAt(ply);
+}
+
+// ---- lines and exploring ---------------------------------------------------------
+// Everything here happens on the board only: the server's game doesn't change.
+
+function closeBranch() {
+  clearTimeout(playTimer);
+  playTimer = undefined;
+  branch = null;
+  exploreNote = "";
+  selected = null;
+}
+
+function pauseLine() {
+  clearTimeout(playTimer);
+  playTimer = undefined;
+}
+
+function showBranchAt(at: number) {
+  if (!branch) return;
+  const from = branch.at;
+  branch.at = Math.max(0, Math.min(at, branch.plies.length));
+  selected = null;
+  render({ animate: branch.at === from + 1 ? branch.plies[from] : null });
+}
+
+/** Play the branch forward one move at a time until it ends or the student takes over. */
+function playLine() {
+  clearTimeout(playTimer);
+  playTimer = setTimeout(() => {
+    if (!branch) return;
+    const last = branch.at + 1 >= branch.plies.length;
+    if (last) playTimer = undefined;
+    showBranchAt(branch.at + 1);
+    if (!last) playLine();
+  }, LINE_STEP_MS);
+}
+
+/** Show a line from the coach (or the engine) and start playing it. */
+function openLine(line: ShownLine, opts: { ply?: number | null; exploring?: boolean } = {}) {
+  if (!state || busy || exploreBusy) return;
+  closeBranch();
+  viewPly = null;
+  // Where in the game the line starts, if it's a position from the game (for questions about it).
+  const known = [state.startFen, ...state.plies.map((p) => p.fen)].lastIndexOf(line.startFen);
+  branch = {
+    title: line.title,
+    startFen: line.startFen,
+    ply: opts.ply ?? (known >= 0 ? known : null),
+    plies: line.plies,
+    at: 0,
+    result: line.result,
+    exploring: opts.exploring ?? false,
+    gameFen: state.fen,
+  };
+  playLine(); // before rendering, so the button says Pause
+  render();
+}
+
+/** Start exploring from the position on the board, or the student's last choice before it. */
+function startExploring() {
+  if (!state || busy || branch) return;
+  const turnAt = (ply: number) => (ply === 0 ? state!.startFen : state!.plies[ply - 1].fen).split(" ")[1];
+  let ply = viewPly ?? state.plies.length;
+  if (turnAt(ply) !== state.playerColor || (viewPly === null && state.gameOver)) ply--;
+  while (ply > 0 && turnAt(ply) !== state.playerColor) ply--;
+  if (ply < 0 || turnAt(ply) !== state.playerColor) return;
+  viewPly = null;
+  selected = null;
+  branch = {
+    title: "What if?",
+    startFen: ply === 0 ? state.startFen : state.plies[ply - 1].fen,
+    ply,
+    plies: [],
+    at: 0,
+    result: null,
+    exploring: true,
+    gameFen: state.fen,
+  };
+  render();
+}
+
+const branchFen = (b: Branch) => (b.at > 0 ? b.plies[b.at - 1].fen : b.startFen);
+
+/** Where each piece can go in the position on the board: either side's pieces while exploring. */
+function legalTargets(): Record<string, string[]> {
+  if (!branch) return state && !isBrowsing() ? state.legalMoves : {};
+  const out: Record<string, string[]> = {};
+  for (const m of new Chess(branchFen(branch)).moves({ verbose: true })) {
+    out[m.from] ??= [];
+    out[m.from].push(m.to);
+  }
+  return out;
+}
+
+/** The engine's view of the branch position, if a move tried there told us. */
+function branchEval(): string | null {
+  if (!branch) return null;
+  const fen = branchFen(branch);
+  for (const list of tried.values()) for (const t of list) if (t.plies.some((p) => p.fen === fen)) return t.eval;
+  return state?.plies.find((p) => p.fen === fen)?.eval ?? null;
+}
+
+/**
+ * Try a move in the branch. After one of the student's own, the opponent gives its best answer.
+ * Without a move, the engine plays its choice for the student.
+ */
+async function exploreMove(move?: Sq) {
+  const b = branch;
+  if (!b || exploreBusy) return;
+  pauseLine();
+  const fen = branchFen(b);
+  const mine = fen.split(" ")[1] === state?.playerColor;
+  if (!move && !mine) return;
+  b.exploring = true; // moving a piece while watching a line takes it over
+  b.title = "What if?";
+  b.result = null;
+  b.plies = b.plies.slice(0, b.at);
+  selected = null;
+  exploreNote = "";
+  if (move) {
+    const m = new Chess(fen).move({ ...move, promotion: "q" });
+    b.plies.push({ san: m.san, from: m.from, to: m.to, fen: m.after });
+    b.at++;
+  }
+  exploreBusy = mine;
+  render({ animate: move ? b.plies[b.at - 1] : null });
+  if (!mine) return; // trying a different reply for the opponent: now it's the student's turn
+  const stillHere = () => branch === b;
+  const show = async (upTo: Explored) => {
+    for (const p of upTo.plies.slice(move ? 1 : 0)) {
+      await sleep(move ? 350 : 500);
+      if (!stillHere()) return;
+      b.plies.push(p);
+      b.at = b.plies.length;
+      render({ animate: p });
+    }
+  };
+  try {
+    const r = await backend.explore(fen, move);
+    const list = tried.get(fen) ?? [];
+    if (!list.some((t) => t.plies[0].san === r.plies[0].san)) list.push(r);
+    tried.set(fen, list);
+    if (!stillHere()) return;
+    exploreNote = `${r.plies[0].san}: ${REVIEW_LABEL[r.quality]}. ${r.verdict}.`;
+    await show(r);
+  } catch (e) {
+    exploreNote = (e as Error).message;
+  } finally {
+    exploreBusy = false;
+    if (stillHere()) render();
+  }
+}
+
+/** "12.Nf3" for ply `i` of the branch. */
+function branchLabel(b: Branch, i: number): string {
+  const [, turn, , , , no] = b.startFen.split(" ");
+  const n = i + (turn === "b" ? 1 : 0);
+  return `${Number(no) + Math.floor(n / 2)}${n % 2 === 0 ? "." : "..."}${b.plies[i].san}`;
+}
+
+function renderBranch(s: GameSnapshot) {
+  const b = branch;
+  $("exploring").classList.toggle("hidden", !b);
+  $("options-card").classList.toggle("hidden", !b?.exploring);
+  $<HTMLButtonElement>("what-if").disabled = b !== null || (s.plies.length === 0 && s.playerColor === "b");
+  if (!b) return;
+  const atEnd = b.at === b.plies.length;
+  const mine = branchFen(b).split(" ")[1] === s.playerColor;
+  const over = new Chess(branchFen(b)).isGameOver();
+  const where = b.at > 0 ? branchLabel(b, b.at - 1) : "";
+  $("exploring-text").textContent = b.exploring
+    ? exploreBusy
+      ? "Finding the best answer…"
+      : `${exploreNote || "Try any move: the real game won't change."}${where ? ` (after ${where})` : ""}`
+    : `${b.title} · ${b.at} of ${b.plies.length}${where ? `: ${where}` : ""}${atEnd && b.result ? `. ${b.result}.` : ""}`;
+  const play = $("line-play");
+  play.classList.toggle("hidden", b.exploring);
+  play.textContent = playTimer !== undefined ? "⏸ Pause" : atEnd ? "↻ Replay" : "▶ Play";
+  $("explore-again").classList.toggle("hidden", !b.exploring || b.at === 0);
+  $("explore-best").classList.toggle("hidden", !b.exploring || !mine || over);
+  $<HTMLButtonElement>("explore-again").disabled = exploreBusy;
+  $<HTMLButtonElement>("explore-best").disabled = exploreBusy;
+
+  // Side by side: every move tried from where the exploring began.
+  const list = tried.get(b.startFen) ?? [];
+  const el = $("options");
+  el.innerHTML = list.length
+    ? ""
+    : `<div class="empty">Try a move, then go back and try another: each one is listed here so you can compare them.</div>`;
+  for (const t of list) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `option${b.plies[0]?.san === t.plies[0].san ? " active" : ""}`;
+    row.dataset.tip = "Watch how this is likely to go.";
+    row.innerHTML = `<b>${esc(t.plies[0].san)}</b><span class="pill q-${t.quality}">${esc(REVIEW_LABEL[t.quality])}</span><span class="t-muted">${esc([t.verdict, t.line.result].filter(Boolean).join(". "))}. ${esc(t.eval)}</span>`;
+    row.onclick = () => {
+      // Keep the table open while the line plays.
+      openLine(t.line, { ply: b.ply, exploring: true });
+      exploreNote = `${t.plies[0].san}: ${REVIEW_LABEL[t.quality]}. ${t.verdict}.`;
+      render();
+    };
+    el.appendChild(row);
+  }
 }
 
 function browseTo(ply: number) {
   if (!state || busy) return;
+  closeBranch();
   viewPly = ply >= state.plies.length ? null : Math.max(0, ply);
   selected = null;
   render();
@@ -1033,6 +1300,15 @@ function renderCoach(s: GameSnapshot) {
       b.textContent = "▶";
       b.onclick = () => replay(m.id);
       d.appendChild(b);
+      for (const line of m.lines) {
+        const show = document.createElement("button");
+        show.type = "button";
+        show.className = "line-btn";
+        show.textContent = `▶ ${line.title}`;
+        show.dataset.tip = "Watch this on the board. The real game doesn't change.";
+        show.onclick = () => openLine(line);
+        d.appendChild(show);
+      }
       coach.appendChild(d);
       coachEls.set(m.id, d);
       added = true;
@@ -1112,6 +1388,7 @@ async function playMove(move: Sq) {
   busy = true;
   selected = null;
   viewPly = null;
+  closeBranch();
   stopSpeech(); // the commentary was about the position before this move
   const before = state;
   const started = Date.now();
@@ -1156,6 +1433,8 @@ function renderWaiting(s: GameSnapshot, thinking: boolean) {
   const el = $("waiting");
   el.classList.toggle("hidden", !show);
   if (!show || !w) return;
+  $("wait-allows").classList.toggle("hidden", !w.allows);
+  $("wait-better").classList.toggle("hidden", !w.better);
   el.classList.toggle("mistake", w.reason === "mistake");
   const arrived = coachReplied(s, w.afterCoachId);
   $("waiting-text").textContent =
@@ -1214,6 +1493,18 @@ function scheduleAutoContinue() {
 }
 
 function onSquare(sq: string) {
+  if (branch) {
+    if (exploreBusy) return;
+    pauseLine();
+    const targets = legalTargets();
+    if (selected && (targets[selected] ?? []).includes(sq)) {
+      void exploreMove({ from: selected, to: sq });
+      return;
+    }
+    selected = targets[sq] ? sq : null;
+    render();
+    return;
+  }
   if (!state || busy || isBrowsing()) return;
   if (selected && (state.legalMoves[selected] ?? []).includes(sq)) {
     void playMove({ from: selected, to: sq });
@@ -1276,10 +1567,39 @@ async function main() {
     viewPly = null;
     void act(() => backend.takeback(), { quiet: true });
   };
-  $("nav-start").onclick = () => browseTo(0);
-  $("nav-prev").onclick = () => browseTo((viewPly ?? state!.plies.length) - 1);
-  $("nav-next").onclick = () => browseTo((viewPly ?? state!.plies.length) + 1);
-  $("nav-end").onclick = () => browseTo(Infinity);
+  $("nav-start").onclick = () => goTo(0);
+  $("nav-prev").onclick = () => goTo(position() - 1);
+  $("nav-next").onclick = () => goTo(position() + 1);
+  $("nav-end").onclick = () => goTo(Infinity);
+  $("what-if").onclick = () => startExploring();
+  $("explore-exit").onclick = () => browseTo(Infinity);
+  $("explore-again").onclick = () => {
+    exploreNote = "";
+    goTo(0);
+  };
+  $("explore-best").onclick = () => void exploreMove();
+  $("line-play").onclick = () => {
+    if (!branch) return;
+    if (playTimer !== undefined) pauseLine();
+    else {
+      if (branch.at === branch.plies.length) branch.at = 0;
+      playLine();
+    }
+    render();
+  };
+  $("wait-allows").onclick = () => state?.waiting?.allows && openLine(state.waiting.allows);
+  $("wait-better").onclick = () => state?.waiting?.better && openLine(state.waiting.better);
+  $("hint").onclick = async () => {
+    if (!state) return;
+    waitForCoach(lastCoachId(state));
+    setThinking("Coach is thinking");
+    try {
+      await backend.hint(state);
+    } catch (e) {
+      awaitingCoach = null;
+      setThinking((e as Error).message, false);
+    }
+  };
   $("back-to-game").onclick = () => browseTo(Infinity);
   $("play-from-here").onclick = () => {
     if (viewPly === null || !state) return;
@@ -1304,11 +1624,15 @@ async function main() {
       void continueGame();
       return;
     }
-    const at = viewPly ?? state.plies.length;
+    if (e.key === "Escape" && branch) {
+      browseTo(Infinity);
+      return;
+    }
+    const at = position();
     const keys: Record<string, number> = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: Infinity };
     if (e.key in keys) {
       e.preventDefault();
-      browseTo(keys[e.key]);
+      goTo(keys[e.key]);
     }
   });
   $("speak-toggle").onclick = () => {
@@ -1404,7 +1728,11 @@ async function main() {
     input.value = "";
     waitForCoach(lastCoachId(state));
     try {
-      const note = await backend.ask(q, state);
+      const exploring =
+        branch && branch.ply !== null
+          ? { ply: branch.ply, moves: branch.plies.slice(0, branch.at).map((p) => p.san) }
+          : undefined;
+      const note = await backend.ask(q, state, exploring);
       if (awaitingCoach === null) setThinking(note, false);
     } catch (err) {
       setThinking((err as Error).message, false);

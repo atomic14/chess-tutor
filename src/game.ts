@@ -3,6 +3,7 @@
 // This class is synchronous state only; engine work lives in tutor.ts.
 import { Chess, type Color, type Move, type Square } from "chess.js";
 import type { MoveClass, MoveReview } from "./analysis.js";
+import type { ShownLine } from "./lines.js";
 import { describeOpening, type OpeningBook, type OpeningStatus } from "./openings.js";
 import { speechParts } from "./tts.js";
 
@@ -21,6 +22,8 @@ export interface CoachMessage {
   at: number;
   /** Number of spoken parts (sentences), for reading aloud part by part */
   parts: number;
+  /** Lines the student can play through on the board. */
+  lines: ShownLine[];
   /** Half-moves played when the message was written: once the game moves on, it's no longer read out. */
   ply: number;
 }
@@ -29,10 +32,12 @@ export interface CoachMessage {
  * When the board pushes moves to Claude, and whether the opponent waits for the coach:
  *  step      the coach comments on the student's move, then (after Continue) on the opponent's reply
  *  turn      one comment per turn, after the opponent replies; the opponent waits after a mistake
+ *  best      no commentary: the board itself names the best move after each of the student's; the
+ *            opponent waits after a mistake, and the coach explains it
  *  mistakes  only mistakes and important moments; the opponent waits after a mistake
  *  ask       only when the student asks; the opponent never waits
  */
-export type CoachMode = "step" | "turn" | "mistakes" | "ask";
+export type CoachMode = "step" | "turn" | "best" | "mistakes" | "ask";
 
 /** The opponent is holding its reply so the coach can comment first. */
 export interface Waiting {
@@ -41,6 +46,10 @@ export interface Waiting {
   /** Id of the latest coach message when the wait began (0 if none): a message with a higher id is the comment.
    * (Ids, not counts: only the last 50 messages are kept, so the count stops growing in a long game.) */
   afterCoachId: number;
+  /** After a mistake: how the opponent can answer it, for the student to look at if they want. */
+  allows?: ShownLine;
+  /** After a mistake: the better move and how it goes, hidden until the student asks. */
+  better?: ShownLine;
 }
 
 export interface Settings {
@@ -157,7 +166,9 @@ export class Game {
   /** The full review of each student move, by ply index. */
   reviews: (MoveReview | null)[] = [];
   /** Bad moves the student took back, so the game review can still talk about them. */
-  retried: { ply: number; review: MoveReview }[] = [];
+  retried: { ply: number; fen: string; review: MoveReview }[] = [];
+  /** Hints asked for, by position. */
+  hintsAsked = new Map<string, number>();
   /** Identifies this game in the student's profile. */
   gameId = "";
   /** Evaluations seen so far, by FEN (White's view). */
@@ -205,6 +216,7 @@ export class Game {
     this.lossCp = [];
     this.reviews = [];
     this.retried = [];
+    this.hintsAsked.clear();
     this.gameId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     this.evalByFen.clear();
     this.bump();
@@ -212,6 +224,19 @@ export class Game {
 
   get plyCount() {
     return this.chess.history().length;
+  }
+
+  /** The position after `ply` half-moves (0 = the start). */
+  fenAt(ply: number): string {
+    if (ply === 0) return this.startFen;
+    const m = this.chess.history({ verbose: true })[ply - 1];
+    if (!m) throw new Error(`the game only has ${this.plyCount} half-moves`);
+    return m.after;
+  }
+
+  /** Bad moves already tried, and taken back, in a position. */
+  badTries(fen: string): number {
+    return this.retried.filter((r) => r.fen === fen).length;
   }
 
   /** Side to move after `ply` half-moves. */
@@ -240,15 +265,15 @@ export class Game {
   rewindTo(ply: number): string[] {
     const target = Math.max(0, Math.min(ply, this.plyCount));
     const undone: string[] = [];
+    for (let i = target; i < this.reviews.length; i++) {
+      const r = this.reviews[i];
+      if (r && ["inaccuracy", "mistake", "blunder"].includes(r.classification))
+        this.retried.push({ ply: i, fen: this.fenAt(i), review: r });
+    }
     for (let n = this.plyCount; n > target; n--) {
       const m = this.chess.undo();
       if (!m) break;
       undone.unshift(m.san);
-    }
-    for (let i = target; i < this.reviews.length; i++) {
-      const r = this.reviews[i];
-      if (r && ["inaccuracy", "mistake", "blunder"].includes(r.classification))
-        this.retried.push({ ply: i, review: r });
     }
     this.reviews.length = Math.min(this.reviews.length, target);
     this.quality.length = Math.min(this.quality.length, target);
@@ -291,13 +316,14 @@ export class Game {
     return this.nextCoachId - 1;
   }
 
-  say(text: string, arrows?: Arrow[], highlights?: Highlight[]) {
+  say(text: string, arrows?: Arrow[], highlights?: Highlight[], lines: ShownLine[] = []) {
     this.coach.push({
       id: this.nextCoachId++,
       text,
       at: Date.now(),
       parts: speechParts(text).length,
       ply: this.plyCount,
+      lines,
     });
     if (this.coach.length > 50) this.coach.shift();
     if (arrows) this.arrows = arrows;

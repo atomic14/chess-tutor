@@ -6,8 +6,10 @@ import {
   describeLoss,
   describeThreat,
   findThreat,
+  LINE_PLIES,
   type LoosePiece,
   loosePieces,
+  type MoveReview,
   reviewMove,
   type Threat,
   winPct,
@@ -22,6 +24,7 @@ import {
   Stockfish,
 } from "./engine.js";
 import { Game, type Settings, type Waiting } from "./game.js";
+import { buildLine, type Explored, trimToQuiet } from "./lines.js";
 import type { OpeningBook } from "./openings.js";
 import { Profile } from "./profile.js";
 import { describeEffect, describePins, findPins, lineTactics, moveEffect } from "./tactics.js";
@@ -35,8 +38,24 @@ export interface CoachEvent {
 }
 
 const EVAL_DEPTH = 14;
+/** Candidate moves worked out for the coach on each of the student's turns. */
+const OPTIONS = 5;
+/** Captures and checks outside those candidates that are checked too, and how bad one must be to mention (centipawns). */
+const TEMPTING = { max: 3, depth: 12, minLoss: 150 };
 const BAD = ["inaccuracy", "mistake", "blunder"];
+const PIECE_VALUE: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const SIDE = (c: Color) => (c === "w" ? "White" : "Black");
+
+/** How much to give away, by how often the student has already missed it or asked. */
+function hintStep(n: number): string {
+  const step = Math.min(Math.max(n, 1), 3);
+  const how = [
+    "ask one question that points at the idea, without naming the move or the piece to move",
+    "be more specific than before: name the piece or the area of the board that matters and highlight it, but not the move",
+    "stop hinting and show it: say what the best move is and why it works, and attach the line (coach_say's lines) so they can watch it",
+  ][step - 1];
+  return `Hint step ${step} of 3: ${how}.`;
+}
 
 export class Tutor {
   readonly game: Game;
@@ -168,9 +187,20 @@ export class Tutor {
       const mistake = g.review
         ? BAD.includes(g.review.classification)
         : loosePieces(g.fen).some((p) => p.color === g.playerColor);
-      if (!g.isGameOver && (mode === "step" || ((mode === "turn" || mode === "mistakes") && mistake))) {
+      if (!g.isGameOver && (mode === "step" || (mode !== "ask" && mistake))) {
         g.waiting = { reason: mistake ? "mistake" : "step", afterCoachId: g.lastCoachId };
+        if (mistake && g.review) {
+          const { replyLine, bestLine } = g.review;
+          if (replyLine.length)
+            g.waiting.allows = buildLine(g.fen, trimToQuiet(replyLine), "What this allows", g.playerColor);
+          g.waiting.better = buildLine(g.fenAt(plyIndex), trimToQuiet(bestLine), "A better move", g.playerColor);
+        }
         const extra = mistake ? await this.punishChance() : [];
+        if (mistake) {
+          const tries = g.badTries(g.fenAt(plyIndex)) + 1;
+          if (tries > 1) extra.push(`This is the student's bad try number ${tries} in this position.`);
+          extra.push(hintStep(tries));
+        }
         await this.refreshEval();
         g.bump();
         return this.moveEvent(moveNo, played, null, loosePieces(g.fen), null, wasInBook && !inBook, g.waiting, extra);
@@ -181,14 +211,26 @@ export class Tutor {
       const extra = reply ? [`What the reply does: ${describeEffect(moveEffect(replyFen, reply.san, played))}.`] : [];
       const critical = await this.critical();
       if (critical) extra.push(critical);
+      const options = await this.options();
+      if (options) extra.push(options);
       await this.refreshEval();
       const loose = loosePieces(g.fen);
       const threat = g.isPlayersTurn ? await this.threat() : null;
-      g.bump();
+      if (mode === "best" && g.review && !g.isGameOver) this.sayBest(plyIndex, g.review);
+      else g.bump();
 
       const justLeftBook = wasInBook && !g.openingStatus().inBook;
       return this.moveEvent(moveNo, played, reply, loose, threat, justLeftBook, null, extra, critical !== null);
     });
+  }
+
+  /** "Best move after mine" mode: the board says it straight away, without waiting for the coach. */
+  private sayBest(ply: number, r: MoveReview) {
+    const g = this.game;
+    if (r.classification === "book") return g.say(`${r.san} is a book move.`);
+    if (r.classification === "best") return g.say(`${r.san} is the best move. You found it!`);
+    const line = buildLine(g.fenAt(ply), trimToQuiet(r.bestLine), `Show me ${r.bestSan}`, g.playerColor);
+    g.say(`${r.san} is fine. Best was ${r.bestSan}.`, undefined, undefined, [line]);
   }
 
   /** The opponent was waiting for the coach: let it play its reply now. */
@@ -212,6 +254,8 @@ export class Tutor {
         `What the reply does: ${describeEffect(moveEffect(replyFen, reply.san, g.moveBack(1)))}.`,
       ];
       if (critical) lines.push(critical);
+      const options = await this.options();
+      if (options) lines.push(options);
       if (loose.length) lines.push(`Hanging pieces now: ${describeLoose(loose)}`);
       const pins = findPins(g.fen);
       if (pins.length) lines.push(`Pins: ${describePins(pins)}`);
@@ -223,7 +267,9 @@ export class Tutor {
         text: lines.join("\n"),
         meta: { event: "opponent_move", move: reply.san },
         notify:
-          mode === "step" || (mode !== "ask" && (critical !== null || this.important(loose, threat, justLeftBook))),
+          mode === "step" ||
+          (mode === "best" && g.isGameOver) ||
+          (mode !== "ask" && mode !== "best" && (critical !== null || this.important(loose, threat, justLeftBook))),
       };
     });
   }
@@ -246,6 +292,7 @@ export class Tutor {
       // the engine's first move when playing Black: let it move again
       if (!g.isGameOver && !g.isPlayersTurn) reply = await this.engineReply();
       const critical = undone.length ? await this.critical() : null;
+      const options = undone.length ? await this.options() : null;
       await this.refreshEval();
       g.bump();
       const lines = [
@@ -255,6 +302,9 @@ export class Tutor {
       ];
       if (reply) lines.push(`Engine (to move) played ${reply.san}.`);
       if (critical) lines.push(critical);
+      const tries = g.badTries(g.fen);
+      if (tries) lines.push(`Bad tries so far in this position: ${tries}. ${hintStep(tries)}`);
+      if (options) lines.push(options);
       lines.push("", g.describe());
       return {
         text: lines.join("\n"),
@@ -292,7 +342,7 @@ export class Tutor {
   private async critical(): Promise<string | null> {
     const g = this.game;
     if (!this.engine || !g.isPlayersTurn || new Chess(g.fen).moves().length < 2) return null;
-    const a = await this.analyse(g.fen, 3);
+    const a = await this.analyse(g.fen, OPTIONS);
     if (!a || a.lines.length < 2) return null;
     const [l0, l1] = a.lines;
     const fmt = (s: typeof l0.score) => formatWhiteScore(s, a.fen);
@@ -309,6 +359,110 @@ export class Tutor {
     const second = afterSecond.move(l1.san);
     const why = lineTactics(afterSecond.fen(), l1.pv.slice(1), second);
     return `Critical moment: only ${l0.san} keeps the position (${fmt(l0.score)}); the next best, ${l1.san}, gives ${fmt(l1.score)}${why ? ` (after it, ${why.text})` : ""}. Don't reveal the move; if you comment, warn that this move needs care and point at what's under pressure.`;
+  }
+
+  /** The prepared options for a question from the student; null if there's nothing to choose. */
+  currentOptions(): Promise<string | null> {
+    return this.exclusive(() => this.options());
+  }
+
+  /** The student pressed Hint: each press in a position (and each bad try) earns a more specific one. */
+  hint(): Promise<string> {
+    return this.exclusive(async () => {
+      const g = this.game;
+      if (!g.isPlayersTurn) throw new Error("Hints are for your own turn.");
+      const asked = (g.hintsAsked.get(g.fen) ?? 0) + 1;
+      g.hintsAsked.set(g.fen, asked);
+      const options = await this.options();
+      return [
+        "The student pressed the Hint button.",
+        hintStep(asked + g.badTries(g.fen)),
+        ...(options ? [options] : []),
+        "",
+        g.describe(),
+      ].join("\n");
+    });
+  }
+
+  /**
+   * Exploring, away from the real game: the student tries a move (or asks for the best one) in any
+   * position, and the opponent gives its best answer rather than one at the playing level.
+   */
+  async explore(startFen: string, move?: { from: string; to: string; promotion?: string }): Promise<Explored> {
+    if (!this.engine) throw new Error("Exploring needs Stockfish.");
+    const c = new Chess(startFen);
+    const fen = c.fen();
+    if (c.isGameOver()) throw new Error("The game is over in this position.");
+    const cached = this.analysisCache;
+    const before = cached?.fen === fen ? cached : await this.engine.analyse(fen, { depth: EVAL_DEPTH });
+    let m: Move;
+    try {
+      m = c.move(move ? { ...move, promotion: move.promotion ?? "q" } : before.lines[0].san);
+    } catch {
+      throw new Error("That move isn't legal.");
+    }
+    const after = c.isGameOver()
+      ? { fen: c.fen(), result: c.isCheckmate() ? ("checkmate" as const) : ("draw" as const) }
+      : await this.engine.analyse(c.fen(), { depth: EVAL_DEPTH });
+    const r = reviewMove(m.san, m.lan, before, after, false);
+    const line = buildLine(fen, trimToQuiet([m.san, ...r.replyLine]), m.san, m.color);
+    const loss = describeLoss(r);
+    return {
+      plies: buildLine(fen, [m.san, ...r.replyLine.slice(0, 1)], m.san, m.color).plies,
+      quality: r.classification,
+      eval: r.evalAfter,
+      verdict: BAD.includes(r.classification)
+        ? `${loss[0].toUpperCase()}${loss.slice(1)}`
+        : r.classification === "best"
+          ? "As good as it gets here"
+          : "A sound choice",
+      line,
+    };
+  }
+
+  /**
+   * On the student's turn: the best moves and how each plays out, plus captures and checks that
+   * look tempting but fail. Sent with the event, so the coach doesn't have to ask for each one.
+   * Null in the opening book, where the book moves are listed instead.
+   */
+  private async options(): Promise<string | null> {
+    const g = this.game;
+    if (!this.engine || !g.isPlayersTurn || g.book.continuations(g.fen).length) return null;
+    const fen = g.fen;
+    const a = await this.analyse(fen, OPTIONS);
+    if (!a?.lines[0]) return null;
+    const describe = (pv: string[], evalText: string) => {
+      const c = new Chess(fen);
+      const m = c.move(pv[0]);
+      const reply = lineTactics(c.fen(), pv.slice(1, LINE_PLIES), m);
+      const loose = loosePieces(c.fen()).filter((p) => p.color === g.playerColor);
+      return [
+        `${pv[0]} (${evalText}), line: ${pv.slice(0, LINE_PLIES).join(" ")}`,
+        `   ${describeEffect(moveEffect(fen, pv[0], g.moveBack()))}.${reply ? ` Answer ${reply.text}.` : ""}${loose.length ? ` Left loose: ${describeLoose(loose).replaceAll("\n", "; ")}.` : ""}`,
+      ].join("\n");
+    };
+    const out = a.lines.map((l, i) => `${i + 1}. ${describe(l.pv, formatWhiteScore(l.score, fen))}`);
+
+    // The moves a learner is drawn to: what's wrong with them is worth knowing in advance.
+    const listed = new Set(a.lines.map((l) => l.san));
+    const worth = (m: Move) => (m.captured ? PIECE_VALUE[m.captured] : 0) + (/[+#]/.test(m.san) ? 2 : 0);
+    const tempting = new Chess(fen)
+      .moves({ verbose: true })
+      .filter((m) => worth(m) > 0 && !listed.has(m.san))
+      .sort((x, y) => worth(y) - worth(x))
+      .slice(0, TEMPTING.max);
+    const traps: string[] = [];
+    for (const m of tempting) {
+      if (new Chess(m.after).isGameOver()) continue;
+      const reply = (await this.engine.analyse(m.after, { depth: TEMPTING.depth })).lines[0];
+      if (!reply || a.lines[0].score.cp + reply.score.cp < TEMPTING.minLoss) continue;
+      traps.push(`- ${describe([m.san, ...reply.pv], formatWhiteScore(reply.score, m.after))}`);
+    }
+    return [
+      "Options for the student now, already checked with Stockfish (for you: don't read them out or give the best move away; no need to check these again):",
+      ...out,
+      ...(traps.length ? ["Tempting captures and checks that are clearly worse:", ...traps] : []),
+    ].join("\n");
   }
 
   /**
@@ -390,11 +544,13 @@ export class Tutor {
       `${snap.status} Student plays ${SIDE(g.playerColor)}, ${reviewed.length} moves reviewed: ${order
         .filter((k) => counts.get(k))
         .map((k) => `${counts.get(k)} ${k}`)
-        .join(", ")}.`,
+        .join(
+          ", ",
+        )}.${g.retried.length ? ` They also made ${g.retried.length} mistake${g.retried.length === 1 ? "" : "s"} that they took back: count ${g.retried.length === 1 ? "it" : "those"} when judging how hard the game was.` : ""}`,
     ];
     const label = (ply: number, san: string) => g.moveLabel(ply, san);
     const describe = (ply: number, r: (typeof reviewed)[number]["r"]) =>
-      `${label(ply, r.san)} (${r.classification}, ${r.evalBefore} -> ${r.evalAfter}): ${describeLoss(r)}. Best was ${r.bestSan}.${r.refutation ? ` It allowed ${r.refutation}.` : ""}${r.missed.length ? ` The best move had: ${r.missed.join(", ")}.` : ""}`;
+      `${label(ply, r.san)} (${r.classification}, ${r.evalBefore} -> ${r.evalAfter}): ${describeLoss(r)}. Best was ${r.bestSan}. Lines to show, from ply ${ply}: played ${[r.san, ...r.replyLine].join(" ")}; better ${r.bestLine.join(" ")}.${r.refutation ? ` It allowed ${r.refutation}.` : ""}${r.missed.length ? ` The best move had: ${r.missed.join(", ")}.` : ""}`;
     const bad = reviewed.filter(({ r }) => BAD.includes(r.classification));
     const turning = [...bad]
       .sort((a, b) => b.r.winPctLoss - a.r.winPctLoss || b.r.cpLoss - a.r.cpLoss)
@@ -404,12 +560,19 @@ export class Tutor {
       "",
       turning.length
         ? "Turning points (the student's costliest moves, in order):"
-        : "No inaccuracies or worse in the moves that stand.",
+        : `No inaccuracies or worse in the moves that stand${g.retried.length ? ", but see the ones taken back" : ""}.`,
     );
     for (const { ply, r } of turning) lines.push(`- ${describe(ply, r)}`);
     if (g.retried.length) {
-      lines.push("", "Taken back and retried (the student made these, then fixed them):");
-      for (const { ply, review } of g.retried) lines.push(`- ${describe(ply, review)}`);
+      const worst = [...g.retried]
+        .sort((a, b) => b.review.cpLoss - a.review.cpLoss)
+        .slice(0, 8)
+        .sort((a, b) => a.ply - b.ply);
+      lines.push(
+        "",
+        `Taken back and retried (the student made these, then tried again${worst.length < g.retried.length ? `; the ${worst.length} costliest of ${g.retried.length}` : ""}):`,
+      );
+      for (const { ply, review } of worst) lines.push(`- ${describe(ply, review)}`);
     }
     const tally = new Map<string, number>();
     for (const r of [...bad.map((x) => x.r), ...g.retried.map((x) => x.review)])
@@ -517,7 +680,8 @@ export class Tutor {
         ...(r ? { quality: r.classification } : {}),
         ...(waiting ? { waiting: waiting.reason } : {}),
       },
-      notify: waiting !== null || mode === "turn" || (mode === "mistakes" && important),
+      notify:
+        waiting !== null || mode === "turn" || (mode === "best" && g.isGameOver) || (mode === "mistakes" && important),
     };
   }
 }

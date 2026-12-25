@@ -49,9 +49,9 @@ export class CoachInbox {
   }
 
   /** Questions always go straight through; `text` includes the current position, so it replaces anything held. */
-  async question(text: string) {
+  async question(text: string, event = "question") {
     this.clear();
-    await this.send(text, { event: "question" }, "question");
+    await this.send(text, { event }, "question");
   }
 
   /** The coach has something to say: is it still about the position on the board? */

@@ -16,11 +16,13 @@ import path from "node:path";
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { Chess } from "chess.js";
 import { z } from "zod";
 import { describeAnalysis, describeLoose, describeLoss, describeThreat, loosePieces } from "./analysis.js";
 import { formatWhiteScore, LEVELS, levelInfo } from "./engine.js";
 import type { Arrow, Highlight } from "./game.js";
 import { CoachInbox } from "./inbox.js";
+import { buildLine, MAX_LINE_PLIES, type ShownLine } from "./lines.js";
 import { describeOpening, OpeningBook } from "./openings.js";
 import { describePins, findPins } from "./tactics.js";
 import { Speech, VOICES } from "./tts.js";
@@ -73,7 +75,7 @@ function applySettings(s: Record<string, unknown>) {
 let boardUrl = "(board server not started)";
 
 const INSTRUCTIONS = `You are a patient chess tutor for a beginner who knows the rules. The chess-tutor server holds the game and runs Stockfish; never rely on your own reading of the board — use the facts the server gives you (get_state, analyse_position, check_threats, review_last_move, opening_info). Never claim a tactic or evaluation the tools don't support.
-Before you suggest a move, or say what a move does or allows, check it with try_move: it gives the verdict, the opponent's best answer, the tactic involved and anything left hanging. Don't describe material from memory: events give a Material line. After a mistake, events tell you (privately) what the refutation does and how likely the opponent at this level is to find it; base your hint on that. "Critical moment" notes mean only one move holds (or a mate is there): don't give the move away, but a word of warning fits. Pins are listed separately from hanging pieces.
+Events on the student's turn already list the best moves, how each plays out, and tempting moves that fail ("Options for the student now"). They are checked: when they cover what you want to say, answer straight away with coach_say, without calling analyse_position or try_move, because the student is waiting. Before you suggest or explain a move that isn't covered, check it with try_move: it gives the verdict, the opponent's best answer, the tactic involved and anything left hanging. Don't describe material from memory: events give a Material line. After a mistake, events tell you (privately) what the refutation does and how likely the opponent at this level is to find it; base your hint on that. "Critical moment" notes mean only one move holds (or a mate is there): don't give the move away, but a word of warning fits. Pins are listed separately from hanging pieces.
 When a game ends, or the student asks how it went, call review_game and summarise the turning points in a few sentences. Events may include a student profile of recurring patterns from earlier games (also available from student_profile): when one comes up, mention it's a habit worth watching, once.
 
 The student plays on a board UI (a browser page, or an inline MCP App view). In Claude Code, their actions arrive as <channel source="chess-tutor" event="..."> messages:
@@ -91,12 +93,18 @@ The student plays on a board UI (a browser page, or an inline MCP App view). In 
 The student chooses when they hear from you, and the server only sends the events they want:
 - "step" (Step by step: my move, then theirs): a comment on the student's move before the opponent replies, then one on the opponent's reply.
 - "turn" (Once per turn: after they reply): the opponent replies at once and you comment once on both moves together.
+- "best" (Best move after mine): the board itself tells them the best move after each move. You only hear about mistakes, questions and the end of the game.
 - "mistakes" (Only for mistakes): only mistakes and important moments.
 - "ask" (Only when I ask): only questions.
-In step, turn and mistakes, the opponent waits after a mistake so you can explain first. When a game starts, describe the current mode accurately in its own terms (e.g. for "turn": "I'll comment once your opponent has replied"), and mention they can change it under the cog, Coach comments; "step" is best for a complete beginner.
+In step, turn, best and mistakes, the opponent waits after a mistake so you can explain first. When a game starts, describe the current mode accurately in its own terms (e.g. for "turn": "I'll comment once your opponent has replied"), and mention they can change it under the cog, Coach comments; "step" is best for a complete beginner.
 Openings: each event includes the opening name, ECO code, whether the game is still in book, and book continuations. Name the opening when it becomes recognisable, explain its idea simply, and when the student leaves book, say so and whether it matters (at this level, sound principles matter more than memorised theory).
 If the student moves again before you comment, coach_say doesn't show your message: it returns the latest event instead. Comment on that one only, and don't mention the skipped comment.
 coach_say messages may be read aloud to the student, so write them to be heard: plain sentences, no markdown or lists, and keep them short.
+Keep comments to about 40 words, two or three sentences. Send coach_say only after any checks have come back, never in the same step as them.
+Show, don't just tell: coach_say's "lines" adds buttons that play moves out on the board, so the student can see what would happen instead of picturing it. Use one whenever the point is a sequence: what a mistake allows (the opponent's best answer line), why a tempting move fails, how a threat works, or, in a game review, a turning point (use ply). Copy the moves from a line the tools gave you, and stop where the point is made, usually 2-6 moves. The student chooses whether to press the button, so a line may show an answer you're only hinting at, but its title must not: "See what this allows" or "Show me the best plan", never "Show Nxe5". For two different options, attach one line for each. Don't add a line to a routine comment.
+After a mistake the board already offers "See what it allows" and "Reveal a better move", so don't attach those lines yourself; you can point to the buttons.
+Events may say "Hint step N of 3": follow it, so each hint for the same position gives more than the last. event="hint" means the student pressed the Hint button: answer with coach_say at that step.
+The student can also explore with the What if? button: they try moves from any position and Stockfish answers, without touching the real game. Suggest it when they're choosing between plans. If a question says they are exploring, answer about that position (pass its FEN to analyse_position or try_move), and to attach a line there, give the ply and start it with the moves they explored.
 Use coach_say's arrows/highlights to point at squares. Keep the terminal reply minimal: the student is looking at the board.`;
 
 const server = new McpServer(
@@ -126,7 +134,10 @@ const inbox = new CoachInbox(pushToClaude);
 // so it doesn't hold up speech for the next comment.
 async function handlePlayerMove(from: string, to: string, promotion?: string) {
   speech.cancelQueued();
+  const last = game.lastCoachId;
   await inbox.run(() => tutor.playerMove(from, to, promotion));
+  // In "best move" mode the server has written the comment itself.
+  if (game.lastCoachId > last) prefetchSpeech(game.coach.at(-1)?.text ?? "");
 }
 
 async function handleNewGame(color: "w" | "b", fen?: string) {
@@ -144,16 +155,44 @@ async function handleRewind(ply?: number) {
   await inbox.run(() => (ply === undefined ? tutor.takeback() : tutor.rewind(ply)));
 }
 
-async function handleQuestion(text: string) {
-  await inbox.question(`Student asks: ${text}\n\n${game.describe()}`);
+async function handleHint() {
+  await inbox.question(await tutor.hint(), "hint");
+}
+
+/** What the student has on the board while exploring: moves played from a position of the real game. */
+const ExploringSchema = z.object({ ply: z.number().int().min(0), moves: z.array(z.string().max(12)).max(200) });
+
+async function handleQuestion(text: string, exploring?: z.infer<typeof ExploringSchema>) {
+  if (exploring) {
+    const c = new Chess(game.fenAt(exploring.ply));
+    for (const m of exploring.moves) c.move(m);
+    await inbox.question(
+      [
+        `Student asks: ${text}`,
+        "",
+        `They are EXPLORING, not playing: from ply ${exploring.ply} of the game they tried ${exploring.moves.join(" ") || "(nothing yet)"}. The question is most likely about that position:`,
+        `FEN: ${c.fen()}`,
+        c.ascii(),
+        "",
+        "The real game, for reference:",
+        game.describe(),
+      ].join("\n"),
+    );
+    return;
+  }
+  const fen = game.fen;
+  const options = await tutor.currentOptions();
+  await inbox.question(
+    [`Student asks: ${text}`, ...(options && game.fen === fen ? ["", options] : []), "", game.describe()].join("\n"),
+  );
 }
 
 const SettingsSchema = z.object({
   coachMode: z
-    .enum(["step", "turn", "mistakes", "ask"])
+    .enum(["step", "turn", "best", "mistakes", "ask"])
     .optional()
     .describe(
-      "When the coach hears about moves: step (a comment on the student's move before the opponent replies, then on the reply), turn (one comment per turn, after the opponent has replied), mistakes (only mistakes and important moments), or ask (only questions). In step/turn/mistakes the opponent waits after a mistake so the coach can explain first",
+      "When the coach hears about moves: step (a comment on the student's move before the opponent replies, then on the reply), turn (one comment per turn, after the opponent has replied), best (the board itself names the best move after each of the student's moves; the coach only explains mistakes), mistakes (only mistakes and important moments), or ask (only questions). In step/turn/best/mistakes the opponent waits after a mistake so the coach can explain first",
     ),
   level: z
     .number()
@@ -170,6 +209,11 @@ const SettingsSchema = z.object({
     .optional()
     .describe("Voice for reading aloud"),
   speed: z.number().min(0.6).max(2).optional().describe("Speaking speed (1 = natural, default 1.2)"),
+});
+
+const ExploreSchema = z.object({
+  fen: z.string().max(100),
+  move: z.object({ from: z.string(), to: z.string() }).optional(),
 });
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
@@ -420,7 +464,7 @@ server.registerTool(
   "coach_say",
   {
     description:
-      "Show a coaching message in the panel beside the board, optionally drawing arrows and highlighting squares (these replace any current annotations and clear on the next move).",
+      "Show a coaching message in the panel beside the board, optionally drawing arrows and highlighting squares (these replace any current annotations and clear on the next move), and optionally attaching lines the student can play through on the board.",
     inputSchema: z.object({
       message: z.string(),
       arrows: z
@@ -429,19 +473,61 @@ server.registerTool(
         )
         .optional(),
       highlights: z.array(z.object({ square: z.string().regex(squareRe), color: z.string().optional() })).optional(),
+      lines: z
+        .array(
+          z.object({
+            title: z
+              .string()
+              .max(60)
+              .describe("The button's label. Don't give a move away, e.g. \"See what this allows\""),
+            moves: z
+              .array(z.string())
+              .min(1)
+              .max(MAX_LINE_PLIES)
+              .describe('Both sides\' moves in order, in SAN, e.g. ["Kh2", "Rg5", "Re5", "Rxg6"]'),
+            ply: z
+              .number()
+              .int()
+              .min(0)
+              .optional()
+              .describe(
+                "Start after this many half-moves of the game instead of from the current position. White's move N starts from ply 2*(N-1), Black's from 2*N-1",
+              ),
+          }),
+        )
+        .max(3)
+        .optional()
+        .describe("Lines the student can play through on the board, without changing the game"),
     }),
   },
-  async ({ message, arrows, highlights }) => {
+  async ({ message, arrows, highlights, lines }) => {
+    // Worked out before waiting for the inbox: they belong to the position the coach was looking at.
+    const shown: { line: ShownLine; fromCurrent: boolean }[] = [];
+    const problems: string[] = [];
+    for (const l of lines ?? []) {
+      try {
+        const start = l.ply === undefined ? game.fen : game.fenAt(l.ply);
+        shown.push({ line: buildLine(start, l.moves, l.title, game.playerColor), fromCurrent: l.ply === undefined });
+      } catch (e) {
+        problems.push(`"${l.title}": ${(e as Error).message}`);
+      }
+    }
     const verdict = await inbox.comment();
     if (!verdict.show)
       return text(
         `NOT shown: the student has moved on since the event you were answering. Don't comment on the old position. Call coach_say again about this latest event instead:\n\n${verdict.latest}`,
       );
     // Arrows and highlights only make sense on the position they were chosen for.
-    if (verdict.moved) game.say(message);
-    else game.say(message, arrows as Arrow[] | undefined, highlights as Highlight[] | undefined);
+    // Lines from the current position go too if the student has moved; ones from a given ply still hold.
+    const kept = shown.filter((s) => !verdict.moved || !s.fromCurrent).map((s) => s.line);
+    if (verdict.moved) game.say(message, undefined, undefined, kept);
+    else game.say(message, arrows as Arrow[] | undefined, highlights as Highlight[] | undefined, kept);
     prefetchSpeech(message);
-    return text("Shown on the board.");
+    return text(
+      problems.length
+        ? `Shown on the board, but without these lines, which don't work: ${problems.join("; ")}. Don't repeat the message.`
+        : "Shown on the board.",
+    );
   },
 );
 
@@ -510,6 +596,20 @@ registerAppTool(
   async ({ ply }) => {
     await handleRewind(ply);
     return stateResult();
+  },
+);
+
+registerAppTool(
+  server,
+  "ui_explore",
+  { description: "Board UI: try a move away from the game", inputSchema: ExploreSchema, _meta: appOnly },
+  async ({ fen, move }) => {
+    try {
+      const r = await tutor.explore(fen, move);
+      return { ...text(r.verdict), structuredContent: r as unknown as Record<string, unknown> };
+    } catch (e) {
+      return errorResult(e);
+    }
   },
 );
 
@@ -617,9 +717,17 @@ function startHttp(port: number): Promise<number> {
           return send(200, game.snapshot());
         }
         if (req.method === "POST" && url.pathname === "/api/ask") {
-          const { text } = await readJson(req);
-          await handleQuestion(String(text).slice(0, 2000));
+          const { text, exploring } = await readJson(req);
+          await handleQuestion(String(text).slice(0, 2000), ExploringSchema.optional().parse(exploring));
           return send(200, { ok: true });
+        }
+        if (req.method === "POST" && url.pathname === "/api/hint") {
+          await handleHint();
+          return send(200, { ok: true });
+        }
+        if (req.method === "POST" && url.pathname === "/api/explore") {
+          const { fen, move } = ExploreSchema.parse(await readJson(req));
+          return send(200, await tutor.explore(fen, move));
         }
         if (req.method === "POST" && url.pathname === "/api/settings") {
           const parsed = SettingsSchema.safeParse(await readJson(req));

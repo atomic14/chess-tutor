@@ -8,8 +8,11 @@ Chess Tutor is a local [MCP](https://modelcontextprotocol.io) server. It keeps t
 
 ## Features
 
-- **A coach that's watching.** Make a move on the board and Claude sees it straight away, with Stockfish's review attached. It can coach you step by step (your move, then your opponent's), comment once per turn after your opponent replies, speak up only for mistakes, or stay quiet until you ask.
+- **A coach that's watching.** Make a move on the board and Claude sees it straight away, with Stockfish's review attached. It can coach you step by step (your move, then your opponent's), comment once per turn after your opponent replies, just name the best move after yours, speak up only for mistakes, or stay quiet until you ask.
 - **Stops you after a mistake.** Make an inaccuracy or a blunder and your opponent waits, so the coach can explain what's wrong before it's punished. Then take the move back and find a better one, or carry on.
+- **See what would happen.** The coach can attach lines to its comments: press the button and the moves play out on the board, without touching your game. After a mistake you can watch what it allows, or reveal a better move.
+- **What if?** Try moves from any position, for either side. Stockfish gives its best answer, and every move you try is listed with its verdict and outcome, so you can compare your options.
+- **Hints that build up.** Press **Hint** for a nudge. Ask again, or miss it again, and the hint gets more specific until the coach shows you the answer.
 - **Move review.** Every move you make is graded _book / best / good / inaccuracy / mistake / blunder_ using Lichess-style win-chance loss. The grade comes with the engine's best move and how much your move cost.
 - **Hints when you hover.** Hover over a piece to see what attacks it (red) and what defends it (green), with a warning if it's hanging. Hover over anything else for a plain-English explanation: move grades, the evaluation bar, opening codes and every button.
 - **Opening book.** About 3,900 named openings from the Lichess dataset. You see the opening's name, its main line ahead and the book moves you could play next. Hover over a book move for an arrow, or click it to play it.
@@ -53,6 +56,9 @@ The project's `.mcp.json` registers the server automatically when you start Clau
 | Undo your last move                                        | **↶ Take back**                                                                                              |
 | Look back through the game                                 | Click a move in the list, or use ◀ ▶, the arrow keys, Home and End                                           |
 | Try again from an earlier position                         | While looking back, click **Play from here**                                                                 |
+| Explore without playing                                    | **What if?**, then move pieces. **Try another move** to compare, **Back to game** (or Esc) to return         |
+| Take over a line you're watching                           | Move any piece: it becomes a What if? from there                                                             |
+| Get a hint                                                 | **Hint**, as often as you need                                                                               |
 | Mute or replay the coach                                   | 🔊 in the Coach panel mutes the voice; ▶ on a message replays it                                             |
 | Change strength, coaching, voice, speed, sounds or colours | ⚙ next to **New game**                                                                                       |
 
@@ -70,7 +76,7 @@ When your opponent is waiting for the coach, a banner offers **↶ Take back** a
      └─ channel events: "student played Nxe5: BLUNDER ..."
 ```
 
-Each move goes through `src/tutor.ts`. It reviews the student's move, picks the engine's reply (from the opening book first, then Stockfish), looks for hanging pieces and threats, and decides whether to wake the coach. Claude then replies through `coach_say`, which shows the message on the board, draws any arrows and reads the message aloud.
+Each move goes through `src/tutor.ts`. It reviews the student's move, picks the engine's reply (from the opening book first, then Stockfish), looks for hanging pieces and threats, works out the student's best options and the tempting moves that fail, and decides whether to wake the coach. Claude then replies through `coach_say`, which shows the message on the board, draws any arrows and reads the message aloud.
 
 | Path                              | What's there                                                                                                                                                                                               |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -79,6 +85,8 @@ Each move goes through `src/tutor.ts`. It reviews the student's move, picks the 
 | `src/tutor.ts`                    | Runs each move: review, engine reply, threats, and when to notify the coach                                                                                                                                |
 | `src/engine.ts`, `src/levels.ts`  | Stockfish over UCI, and the 10 strength levels. Stockfish's own lowest setting (about 1320 Elo) is too strong for beginners, so the lower levels sample from its top moves with a bias towards weaker ones |
 | `src/analysis.ts`                 | Move grading, hanging pieces and threats (null-move search)                                                                                                                                                |
+| `src/lines.ts`                    | Lines the student can play through, and the results of exploring                                                                                                                                           |
+| `src/inbox.ts`                    | Keeps the coach on the latest position when the student moves quickly                                                                                                                                      |
 | `src/openings.ts`                 | Opening book indexed by position, so transpositions are recognised                                                                                                                                         |
 | `src/tts.ts`, `src/tts-worker.ts` | Speech. Synthesis runs in a child process, sentence by sentence, so speech starts about 0.6 s after a message arrives                                                                                      |
 | `ui/board.html`, `ui/board.ts`    | The board, served to your browser by the server                                                                                                                                                            |

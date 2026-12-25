@@ -46,6 +46,8 @@ export interface MoveReview {
 export type Terminal = { fen: string; result: "checkmate" | "draw" };
 
 const MATE_CP = 100_000;
+/** How much of an engine line the coach sees: enough to show the student how it plays out. */
+export const LINE_PLIES = 10;
 const RANK: MoveClass[] = ["book", "best", "good", "inaccuracy", "mistake", "blunder"];
 const worse = (a: MoveClass, b: MoveClass) => (RANK.indexOf(a) >= RANK.indexOf(b) ? a : b);
 
@@ -125,8 +127,8 @@ export function reviewMove(
     allowsMate: classification === "best" ? null : allowsMate,
     missedMate: classification === "best" ? null : missedMate,
     bestSan: best.san,
-    bestLine: best.pv.slice(0, 6),
-    replyLine: reply?.pv.slice(0, 6) ?? [],
+    bestLine: best.pv.slice(0, LINE_PLIES),
+    replyLine: reply?.pv.slice(0, LINE_PLIES) ?? [],
     evalBefore: formatWhiteScore(best.score, before.fen),
     evalAfter,
   };
@@ -228,8 +230,13 @@ export async function findThreat(
   const a = await engine.analyse(nullFen, { depth });
   const best = a.lines[0];
   if (!best?.san) return null;
+  // The side to move already has a forced mate: anything looks like a "gain" next to that, but only
+  // a mate of their own would be a threat.
+  const movingSideMates = (current.lines[0].score.mate ?? 0) > 0;
   const gainCp = best.score.cp - -current.lines[0].score.cp; // threatening side's view: with the move vs now
   const mate = best.score.mate !== null && best.score.mate > 0 ? best.score.mate : null;
+  if (movingSideMates && mate === null)
+    return { by: parts[1] as Color, san: best.san, line: best.pv.slice(0, 4), gainCp: 0, mate };
   return { by: parts[1] as Color, san: best.san, line: best.pv.slice(0, 4), gainCp: Math.round(gainCp), mate };
 }
 
@@ -243,6 +250,6 @@ export function describeThreat(t: Threat | null): string {
 
 export function describeAnalysis(a: Analysis): string {
   return a.lines
-    .map((l) => `${l.rank}. ${l.san} (${formatWhiteScore(l.score, a.fen)}): ${l.pv.slice(0, 8).join(" ")}`)
+    .map((l) => `${l.rank}. ${l.san} (${formatWhiteScore(l.score, a.fen)}): ${l.pv.slice(0, LINE_PLIES).join(" ")}`)
     .join("\n");
 }
