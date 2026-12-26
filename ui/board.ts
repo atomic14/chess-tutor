@@ -1107,6 +1107,7 @@ function renderBranch(s: GameSnapshot) {
   const b = branch;
   $("exploring").classList.toggle("hidden", !b);
   $("options-card").classList.toggle("hidden", !b?.exploring);
+  $("side").classList.toggle("exploring", !!b?.exploring);
   $<HTMLButtonElement>("what-if").disabled = b !== null || (s.plies.length === 0 && s.playerColor === "b");
   if (!b) return;
   const atEnd = b.at === b.plies.length;
@@ -1146,6 +1147,9 @@ function renderBranch(s: GameSnapshot) {
     };
     el.appendChild(row);
   }
+  // Scroll the list itself, never the page, to the move being looked at.
+  const active = el.querySelector<HTMLElement>(".active") ?? (el.lastElementChild as HTMLElement);
+  el.scrollTop += active.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom;
 }
 
 function browseTo(ply: number) {
