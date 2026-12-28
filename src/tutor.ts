@@ -24,7 +24,7 @@ import {
   Stockfish,
 } from "./engine.js";
 import { Game, type Settings, type Waiting } from "./game.js";
-import { buildLine, type Explored, trimToQuiet } from "./lines.js";
+import { buildLine, type Explored, type ShownLine, trimToQuiet } from "./lines.js";
 import type { OpeningBook } from "./openings.js";
 import { Profile } from "./profile.js";
 import { describeEffect, describePins, findPins, lineTactics, moveEffect } from "./tactics.js";
@@ -35,6 +35,8 @@ export interface CoachEvent {
   meta: Record<string, string>;
   /** Should this wake the coach, given the student's coaching mode? */
   notify: boolean;
+  /** After a mistake: what it allows, to go with the explanation if the student has taken the move back by then. */
+  line?: ShownLine;
 }
 
 const EVAL_DEPTH = 14;
@@ -203,7 +205,11 @@ export class Tutor {
         }
         await this.refreshEval();
         g.bump();
-        return this.moveEvent(moveNo, played, null, loosePieces(g.fen), null, wasInBook && !inBook, g.waiting, extra);
+        const allows = g.waiting.allows;
+        return {
+          ...this.moveEvent(moveNo, played, null, loosePieces(g.fen), null, wasInBook && !inBook, g.waiting, extra),
+          ...(allows ? { line: { ...allows, title: `Why ${played.san} doesn't work` } } : {}),
+        };
       }
 
       const replyFen = g.fen;
@@ -643,7 +649,7 @@ export class Tutor {
     if (reply) lines.push(`Engine replied ${reply.san}.`);
     if (waiting?.reason === "mistake") {
       lines.push(
-        "The engine has NOT replied yet: it is waiting so you can explain this move first. The board is offering the student Take back or Continue. Explain the problem (hint at what it allows rather than giving the answer) and suggest taking it back. Don't reveal the engine's reply.",
+        "The engine has NOT replied yet: it is waiting so you can explain this move first. The board is offering the student Take back or Continue. Hint at what the move allows; don't reveal the engine's reply.",
       );
       if (r?.replyLine.length)
         lines.push(

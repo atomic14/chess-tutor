@@ -9,7 +9,7 @@ Chess Tutor is a local [MCP](https://modelcontextprotocol.io) server. It keeps t
 ## Features
 
 - **A coach that's watching.** Make a move on the board and Claude sees it straight away, with Stockfish's review attached. It can coach you step by step (your move, then your opponent's), comment once per turn after your opponent replies, just name the best move after yours, speak up only for mistakes, or stay quiet until you ask.
-- **Stops you after a mistake.** Make an inaccuracy or a blunder and your opponent waits, so the coach can explain what's wrong before it's punished. Then take the move back and find a better one, or carry on.
+- **Stops you after a mistake.** Make an inaccuracy or a blunder and your opponent waits, so the coach can explain what's wrong before it's punished. Then take the move back and find a better one, or carry on. If you take it back before the coach has finished, you still get the explanation, with a line showing why the move didn't work.
 - **See what would happen.** The coach can attach lines to its comments: press the button and the moves play out on the board, without touching your game. After a mistake you can watch what it allows, or reveal a better move.
 - **What if?** Try moves from any position, for either side. Stockfish gives its best answer, and every move you try is listed with its verdict and outcome, so you can compare your options.
 - **Hints that build up.** Press **Hint** for a nudge. Ask again, or miss it again, and the hint gets more specific until the coach shows you the answer.
@@ -86,6 +86,7 @@ Each move goes through `src/tutor.ts`. It reviews the student's move, picks the 
 | `src/engine.ts`, `src/levels.ts`  | Stockfish over UCI, and the 10 strength levels. Stockfish's own lowest setting (about 1320 Elo) is too strong for beginners, so the lower levels sample from its top moves with a bias towards weaker ones |
 | `src/analysis.ts`                 | Move grading, hanging pieces and threats (null-move search)                                                                                                                                                |
 | `src/lines.ts`                    | Lines the student can play through, and the results of exploring                                                                                                                                           |
+| `src/coaching.ts`                 | What the coach is told: its instructions, kept under Claude Code's length limit, and the rules sent with each event                                                                                        |
 | `src/inbox.ts`                    | Keeps the coach on the latest position when the student moves quickly                                                                                                                                      |
 | `src/openings.ts`                 | Opening book indexed by position, so transpositions are recognised                                                                                                                                         |
 | `src/tts.ts`, `src/tts-worker.ts` | Speech. Synthesis runs in a child process, sentence by sentence, so speech starts about 0.6 s after a message arrives                                                                                      |

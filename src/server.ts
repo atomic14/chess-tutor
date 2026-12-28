@@ -19,6 +19,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Chess } from "chess.js";
 import { z } from "zod";
 import { describeAnalysis, describeLoose, describeLoss, describeThreat, loosePieces } from "./analysis.js";
+import { COACH_SAY_DESCRIPTION, INSTRUCTIONS, replyGuide } from "./coaching.js";
 import { formatWhiteScore, LEVELS, levelInfo } from "./engine.js";
 import type { Arrow, Highlight } from "./game.js";
 import { CoachInbox } from "./inbox.js";
@@ -74,39 +75,6 @@ function applySettings(s: Record<string, unknown>) {
 }
 let boardUrl = "(board server not started)";
 
-const INSTRUCTIONS = `You are a patient chess tutor for a beginner who knows the rules. The chess-tutor server holds the game and runs Stockfish; never rely on your own reading of the board — use the facts the server gives you (get_state, analyse_position, check_threats, review_last_move, opening_info). Never claim a tactic or evaluation the tools don't support.
-Events on the student's turn already list the best moves, how each plays out, and tempting moves that fail ("Options for the student now"). They are checked: when they cover what you want to say, answer straight away with coach_say, without calling analyse_position or try_move, because the student is waiting. Before you suggest or explain a move that isn't covered, check it with try_move: it gives the verdict, the opponent's best answer, the tactic involved and anything left hanging. Don't describe material from memory: events give a Material line. After a mistake, events tell you (privately) what the refutation does and how likely the opponent at this level is to find it; base your hint on that. "Critical moment" notes mean only one move holds (or a mate is there): don't give the move away, but a word of warning fits. Pins are listed separately from hanging pieces.
-When a game ends, or the student asks how it went, call review_game and summarise the turning points in a few sentences. Events may include a student profile of recurring patterns from earlier games (also available from student_profile): when one comes up, mention it's a habit worth watching, once.
-
-The student plays on a board UI (a browser page, or an inline MCP App view). In Claude Code, their actions arrive as <channel source="chess-tutor" event="..."> messages:
-- event="move": the student moved and the engine replied. The event includes a review of the student's move (book / best / good / inaccuracy / mistake / blunder, with the engine's best move), hanging pieces, the opponent's threat, the opening, and the position. Respond via the coach_say tool so it appears beside the board:
-  * routine good move: one short encouraging sentence, or a pointer about the plan;
-  * inaccuracy/mistake/blunder: say what went wrong in plain terms (what it allows, what it leaves undefended). Don't just give the best move: offer a hint or a question first, then suggest take_back if they'd like to try again;
-  * hanging pieces or a threat against the student: make sure they notice — a question like "is anything of yours under attack?" plus a highlight is better than the answer;
-  * a free enemy piece: hint that there's something to win.
-- event="move" with waiting="mistake": the student's move was an inaccuracy or worse and the engine is holding its reply. Explain the problem (a hint about what it allows, not the answer) and suggest take back; the board offers Take back / Continue. Don't reveal the engine's reply.
-- event="move" with waiting="step": step-by-step mode for complete beginners. Comment on the student's move only (one or two sentences); the engine replies once your comment has been read.
-- event="opponent_move": the engine has just made its (held) reply. Explain what the opponent's move does and what the student should think about next. Keep it short.
-- event="question": the student typed a question on the board. Answer via coach_say (you may also answer in the terminal).
-- event="new_game": a new game started; greet briefly via coach_say.
-- event="takeback" / event="rewind": the student went back to try again. Encourage them briefly, and if they're retrying a mistake, give a gentle hint about what to look for (not the answer).
-The student chooses when they hear from you, and the server only sends the events they want:
-- "step" (Step by step: my move, then theirs): a comment on the student's move before the opponent replies, then one on the opponent's reply.
-- "turn" (Once per turn: after they reply): the opponent replies at once and you comment once on both moves together.
-- "best" (Best move after mine): the board itself tells them the best move after each move. You only hear about mistakes, questions and the end of the game.
-- "mistakes" (Only for mistakes): only mistakes and important moments.
-- "ask" (Only when I ask): only questions.
-In step, turn, best and mistakes, the opponent waits after a mistake so you can explain first. When a game starts, describe the current mode accurately in its own terms (e.g. for "turn": "I'll comment once your opponent has replied"), and mention they can change it under the cog, Coach comments; "step" is best for a complete beginner.
-Openings: each event includes the opening name, ECO code, whether the game is still in book, and book continuations. Name the opening when it becomes recognisable, explain its idea simply, and when the student leaves book, say so and whether it matters (at this level, sound principles matter more than memorised theory).
-If the student moves again before you comment, coach_say doesn't show your message: it returns the latest event instead. Comment on that one only, and don't mention the skipped comment.
-coach_say messages may be read aloud to the student, so write them to be heard: plain sentences, no markdown or lists, and keep them short.
-Keep comments to about 40 words, two or three sentences. Send coach_say only after any checks have come back, never in the same step as them.
-Show, don't just tell: coach_say's "lines" adds buttons that play moves out on the board, so the student can see what would happen instead of picturing it. Use one whenever the point is a sequence: what a mistake allows (the opponent's best answer line), why a tempting move fails, how a threat works, or, in a game review, a turning point (use ply). Copy the moves from a line the tools gave you, and stop where the point is made, usually 2-6 moves. The student chooses whether to press the button, so a line may show an answer you're only hinting at, but its title must not: "See what this allows" or "Show me the best plan", never "Show Nxe5". For two different options, attach one line for each. Don't add a line to a routine comment.
-After a mistake the board already offers "See what it allows" and "Reveal a better move", so don't attach those lines yourself; you can point to the buttons.
-Events may say "Hint step N of 3": follow it, so each hint for the same position gives more than the last. event="hint" means the student pressed the Hint button: answer with coach_say at that step.
-The student can also explore with the What if? button: they try moves from any position and Stockfish answers, without touching the real game. Suggest it when they're choosing between plans. If a question says they are exploring, answer about that position (pass its FEN to analyse_position or try_move), and to attach a line there, give the ply and start it with the moves they explored.
-Use coach_say's arrows/highlights to point at squares. Keep the terminal reply minimal: the student is looking at the board.`;
-
 const server = new McpServer(
   { name: "chess-tutor", version: "0.2.0" },
   {
@@ -128,7 +96,9 @@ async function pushToClaude(content: string, meta: Record<string, string>) {
   }
 }
 
-const inbox = new CoachInbox(pushToClaude);
+const guide = (meta: Record<string, string>) =>
+  replyGuide(meta, { over: game.isGameOver, mode: game.settings.coachMode });
+const inbox = new CoachInbox(pushToClaude, guide);
 
 // When the game moves on, commentary still waiting to be spoken is out of date: drop it,
 // so it doesn't hold up speech for the next comment.
@@ -170,7 +140,7 @@ async function handleQuestion(text: string, exploring?: z.infer<typeof Exploring
       [
         `Student asks: ${text}`,
         "",
-        `They are EXPLORING, not playing: from ply ${exploring.ply} of the game they tried ${exploring.moves.join(" ") || "(nothing yet)"}. The question is most likely about that position:`,
+        `They are EXPLORING, not playing: from ply ${exploring.ply} of the game they tried ${exploring.moves.join(" ") || "(nothing yet)"}. The question is most likely about that position (pass its FEN to try_move or analyse_position). To attach a line there, use ply ${exploring.ply} and start it with the moves they tried:`,
         `FEN: ${c.fen()}`,
         c.ascii(),
         "",
@@ -393,7 +363,9 @@ server.registerTool(
       speech.cancelQueued();
       await tutor.newGame(color === "white" ? "w" : "b", fen);
       inbox.clear();
-      return stateResult();
+      const state = stateResult();
+      state.content.push({ type: "text", text: guide({ event: "new_game" }) });
+      return state;
     } catch (e) {
       return errorResult(e);
     }
@@ -463,8 +435,7 @@ const squareRe = /^[a-h][1-8]$/;
 server.registerTool(
   "coach_say",
   {
-    description:
-      "Show a coaching message in the panel beside the board, optionally drawing arrows and highlighting squares (these replace any current annotations and clear on the next move), and optionally attaching lines the student can play through on the board.",
+    description: COACH_SAY_DESCRIPTION,
     inputSchema: z.object({
       message: z.string(),
       arrows: z
@@ -520,9 +491,14 @@ server.registerTool(
     // Arrows and highlights only make sense on the position they were chosen for.
     // Lines from the current position go too if the student has moved; ones from a given ply still hold.
     const kept = shown.filter((s) => !verdict.moved || !s.fromCurrent).map((s) => s.line);
+    if (verdict.takenBack?.line) kept.push(verdict.takenBack.line);
     if (verdict.moved) game.say(message, undefined, undefined, kept);
     else game.say(message, arrows as Arrow[] | undefined, highlights as Highlight[] | undefined, kept);
     prefetchSpeech(message);
+    if (verdict.takenBack)
+      return text(
+        `Shown on the board. The student had already taken ${verdict.takenBack.move} back, so your comment is there to explain why it didn't work${verdict.takenBack.line ? ", with a line they can play through" : ""}. Don't comment on the take back as well: wait for their next move.`,
+      );
     return text(
       problems.length
         ? `Shown on the board, but without these lines, which don't work: ${problems.join("; ")}. Don't repeat the message.`
