@@ -476,7 +476,7 @@ server.registerTool(
         .max(160)
         .optional()
         .describe(
-          "The student's long-term plan in one sentence of at most 20 words. Stays beside the board until you change it. Only when an event says a plan is needed, or they ask for one",
+          "The student's long-term plan in one sentence of at most 20 words. Stays beside the board until you change it. Only when an event says a plan is needed, the old one is done or no longer fits, or they ask for one",
         ),
     }),
   },

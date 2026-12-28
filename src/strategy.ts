@@ -1,6 +1,6 @@
 // The long game: what the position asks for beyond the next move. Like the tactics, these are facts
 // worked out from the board, so the coach can choose a plan without guessing at the position.
-import { Chess, type Color, type PieceSymbol, type Square } from "chess.js";
+import { Chess, type Color, type PieceSymbol, SQUARES, type Square } from "chess.js";
 
 const VALUE: Record<PieceSymbol, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const NAME: Record<PieceSymbol, string> = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
@@ -40,7 +40,7 @@ export interface SideFacts {
   /** Squares in enemy territory, held by a pawn, that no enemy pawn can ever challenge. */
   outposts: Square[];
   bishopPair: boolean;
-  /** A bishop with most of its own pawns on its colour, several of them in the centre. */
+  /** A bishop with little room, behind its own blocked centre pawns. */
   badBishop: Square | null;
 }
 
@@ -104,10 +104,13 @@ export function readStrategy(fen: string): Strategy {
         if (held && !challenged) outposts.push(s);
       }
     const bishops = of(color, "b").map((p) => p.square);
-    const bad = bishops.find((b) => {
-      const same = pawns.filter((p) => isLight(p) === isLight(b));
-      return same.length >= 4 && same.filter((p) => fileOf(p) >= 2 && fileOf(p) <= 5).length >= 2;
-    });
+    // Pawns merely standing on its colour are no obstacle: they have to be stuck, and the bishop short of squares.
+    const stuck = (p: Square) => enemyPawns.some((e) => e[0] === p[0] && advance(e, color) === advance(p, color) + 1);
+    const bad = bishops.find(
+      (b) =>
+        pawns.filter((p) => isLight(p) === isLight(b) && fileOf(p) >= 2 && fileOf(p) <= 5 && stuck(p)).length >= 2 &&
+        SQUARES.filter((s) => c.get(s)?.color !== color && c.attackers(s, color).includes(b)).length <= 4,
+    );
     return {
       points: pieces.filter((p) => p.color === color).reduce((n, p) => n + VALUE[p.type], 0),
       king,

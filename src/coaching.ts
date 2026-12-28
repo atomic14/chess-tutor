@@ -33,7 +33,7 @@ const MODES: Record<CoachMode, string> = {
 };
 
 const PLAN =
-  'one coach_say, at most 60 words. This is the moment for the long game: say what the student should be aiming for over the next several moves and why this position calls for it, then ask which move would start it. Choose an aim from "The long game" that the best options also work towards, and pass it as coach_say\'s plan: one sentence of at most 20 words, naming the goal and not the move. If the old plan still fits, say so and pass it again.';
+  'one coach_say, at most 60 words. If something is urgent, deal with that first, in a few words. This is the moment for the long game: say what the student should be aiming for over the next several moves and why this position calls for it, then ask which move would start it. Choose an aim from "The long game" that the best options also work towards, and pass it as coach_say\'s plan: one sentence of at most 20 words, naming the goal and not the move. If the old plan still fits, say so and pass it again.';
 const SHORT = "one coach_say, at most 40 words, making one point.";
 
 /** The rules for answering one event, sent with it so they can't be cut off or forgotten. */
@@ -55,5 +55,5 @@ function rules(meta: Record<string, string>, { over, mode }: { over: boolean; mo
   if (meta.plan) return PLAN;
   if (meta.event === "takeback" || meta.event === "rewind")
     return `${SHORT} Encourage them, with a hint about what to look for.`;
-  return `${SHORT} For a routine good move, one sentence is enough. If something of theirs is under attack, or there's something to win, ask a question that makes them look. Otherwise look past this move: how does it serve their plan, or what is the next step in it? If your point is a sequence, attach it with lines (2-6 moves copied from above) instead of describing it.`;
+  return `${SHORT} For a routine good move, one sentence is enough. If something of theirs is under attack, or there's something to win, ask a question that makes them look. Otherwise look past this move: how does it serve their plan, or what is the next step in it? If the plan is done or no longer fits, say so and pass a new one as coach_say's plan. If your point is a sequence, attach it with lines (2-6 moves copied from above) instead of describing it.`;
 }

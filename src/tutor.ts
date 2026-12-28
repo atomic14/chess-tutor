@@ -224,7 +224,7 @@ export class Tutor {
       await this.refreshEval();
       const loose = loosePieces(g.fen);
       const threat = g.isPlayersTurn ? await this.threat() : null;
-      const plan = this.planRequest(critical === null && (threat === null || threat.gainCp < 150));
+      const plan = this.planRequest(critical, threat);
       if (plan) extra.push(plan);
       if (mode === "best" && g.review && !g.isGameOver) this.sayBest(plyIndex, g.review);
       else g.bump();
@@ -271,7 +271,7 @@ export class Tutor {
       const pins = findPins(g.fen);
       if (pins.length) lines.push(`Pins: ${describePins(pins)}`);
       if (threat) lines.push(`Threat check: ${describeThreat(threat)}`);
-      const plan = this.planRequest(critical === null && (threat === null || threat.gainCp < 150));
+      const plan = this.planRequest(critical, threat);
       if (plan) lines.push(plan);
       lines.push("", g.describe());
       const justLeftBook = wasInBook && !g.openingStatus().inBook;
@@ -505,9 +505,10 @@ export class Tutor {
     ];
   }
 
-  /** On a calm turn: ask the coach for a long-term plan if the student needs one. */
-  private planRequest(calm: boolean): string | null {
-    const due = calm && this.game.isPlayersTurn ? this.game.planDue() : null;
+  /** Ask the coach for a long-term plan if the student needs one, on a calm turn if there is one soon. */
+  private planRequest(critical: string | null, threat: Threat | null): string | null {
+    if (critical !== null || !this.game.isPlayersTurn) return null;
+    const due = this.game.planRequest(threat === null || threat.gainCp < 150);
     return due && `Plan needed: ${due}.`;
   }
 

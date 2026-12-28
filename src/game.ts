@@ -91,6 +91,8 @@ export interface Plan {
 /** Half-moves a plan is left alone for, and after which it's looked at again in any case. */
 const PLAN_SETTLES = 8;
 const PLAN_AGES = 24;
+/** How long a new plan can wait for a calm turn: some games never have one. */
+const PLAN_WAITS = 4;
 /** A take back this short doesn't throw the plan away. */
 const PLAN_SURVIVES = 6;
 
@@ -174,6 +176,8 @@ export class Game {
   speech: GameSnapshot["speech"] = { status: "off", error: null };
   waiting: Waiting | null = null;
   plan: Plan | null = null;
+  /** Half-moves played when a new plan was first wanted. */
+  private planWanted: number | null = null;
   private nextCoachId = 1;
   evalText: string | null = null;
   review: MoveReview | null = null;
@@ -226,6 +230,7 @@ export class Game {
     this.playerColor = color;
     this.waiting = null;
     this.plan = null;
+    this.planWanted = null;
     this.arrows = [];
     this.highlights = [];
     this.coach = [];
@@ -301,6 +306,7 @@ export class Game {
     this.waiting = null;
     if (this.plan && target < this.plan.ply - PLAN_SURVIVES) this.plan = null;
     else if (this.plan) this.plan.ply = Math.min(this.plan.ply, target);
+    if (this.planWanted !== null) this.planWanted = Math.min(this.planWanted, target);
     const last = this.chess.history({ verbose: true }).at(-1);
     this.lastMove = last ? { from: last.from, to: last.to } : null;
     this.arrows = [];
@@ -355,7 +361,19 @@ export class Game {
 
   setPlan(text: string) {
     this.plan = { text, ply: this.plyCount, key: planKey(this.fen, this.playerColor) };
+    this.planWanted = null;
     this.bump();
+  }
+
+  /** planDue, held back for a calm turn, but not for long. */
+  planRequest(calm: boolean): string | null {
+    const due = this.planDue();
+    if (!due) {
+      this.planWanted = null;
+      return null;
+    }
+    this.planWanted ??= this.plyCount;
+    return calm || this.plyCount - this.planWanted >= PLAN_WAITS ? due : null;
   }
 
   /** Why the student needs a plan now, or a new one; null while the current one holds. */

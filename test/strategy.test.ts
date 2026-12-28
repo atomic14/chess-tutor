@@ -67,6 +67,27 @@ test("a plan is asked for once the opening settles, kept, and renewed when the p
   assert.equal(g.plan, null);
 });
 
+test("a new plan waits for a calm turn, but not for long", () => {
+  const g = new Game(new OpeningBook());
+  g.newGame("w", "3r2k1/5ppp/8/8/8/8/P4PPP/3R2K1 w - - 0 30");
+  assert.equal(g.planRequest(false), null);
+  for (const m of ["Kf1", "Kf8"]) g.applyMove(m);
+  assert.equal(g.planRequest(false), null);
+  for (const m of ["Ke2", "Ke8"]) g.applyMove(m);
+  assert.match(g.planRequest(false) ?? "", /no long-term plan/);
+  g.setPlan("Walk the a-pawn up the board");
+  assert.equal(g.planRequest(true), null);
+});
+
+test("a bishop is hemmed in only by blocked pawns", () => {
+  // From a real game: the c1 bishop's diagonal is open, though four pawns stand on its colour.
+  const open = readStrategy("rnbqkb1r/ppp1pppp/8/8/3Pp3/8/PPP2PPP/R1BQKBNR w KQkq - 0 5");
+  assert.equal(open.sides.w.badBishop, null);
+  // The French: c8 is shut in behind e6 and d5, which are blocked by e5 and d4.
+  const french = readStrategy("rnbqkbnr/pp3ppp/4p3/2ppP3/3P4/8/PPP2PPP/RNBQKBNR b KQkq - 0 4");
+  assert.equal(french.sides.b.badBishop, "c8");
+});
+
 test("shuffling pieces doesn't change the plan key; losing the queens does", () => {
   const base = planKey("r2q1rk1/ppp2ppp/8/8/8/8/PPP2PPP/R2Q1RK1 w - - 0 15", "w");
   assert.equal(planKey("r2q1r1k/ppp2ppp/8/8/8/8/PPP2PPP/R3QRK1 w - - 0 17", "w"), base);
