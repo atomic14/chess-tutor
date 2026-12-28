@@ -22,9 +22,9 @@ Chess Tutor is a local [MCP](https://modelcontextprotocol.io) server. It keeps t
 - **Arrows and highlights.** Claude can draw on the board to show you plans and threats.
 - **Move sounds and board themes.**
 
-| Mistakes are caught and explained                                                     | What attacks and defends each piece                                                | Settings                                        |
-| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------- |
-| ![A blunder flagged with the coach's explanation and arrows](docs/images/blunder.jpg) | ![Hovering a piece shows its attackers and defenders](docs/images/piece-hints.jpg) | ![The settings panel](docs/images/settings.jpg) |
+| Mistakes are caught and explained                                                                                                  | What attacks and defends each piece                                                | Settings                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------- |
+| ![A blunder flagged before the opponent replies, with the coach's hint and buttons to see what it allows](docs/images/blunder.jpg) | ![Hovering a piece shows its attackers and defenders](docs/images/piece-hints.jpg) | ![The settings panel](docs/images/settings.jpg) |
 
 ## Requirements
 
