@@ -34,11 +34,13 @@ const MODES: Record<CoachMode, string> = {
 
 const PLAN =
   'one coach_say, at most 60 words. If something is urgent, deal with that first, in a few words. This is the moment for the long game: say what the student should be aiming for over the next several moves and why this position calls for it, then ask which move would start it. Choose an aim from "The long game" that the best options also work towards, and pass it as coach_say\'s plan: one sentence of at most 20 words, naming the goal and not the move. If the old plan still fits, say so and pass it again.';
+const UNSURE =
+  " They tested moves in What if? first, so they weren't sure here: make that your point, unless something is urgent. Say what to look for that separates the move they chose from the others, so they could find it alone next time. Don't say they found a move that Reveal best showed them.";
 const SHORT = "one coach_say, at most 40 words, making one point.";
 
 /** The rules for answering one event, sent with it so they can't be cut off or forgotten. */
 export function replyGuide(meta: Record<string, string>, game: { over: boolean; mode: CoachMode }): string {
-  return `How to reply: ${rules(meta, game)}`;
+  return `How to reply: ${rules(meta, game)}${meta.unsure && !game.over ? UNSURE : ""}`;
 }
 
 function rules(meta: Record<string, string>, { over, mode }: { over: boolean; mode: CoachMode }): string {

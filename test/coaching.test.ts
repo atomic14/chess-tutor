@@ -35,5 +35,6 @@ test("each event's rules fit the event", () => {
     "a question after the game is still a question",
   );
   assert.match(guide({ event: "move", plan: "needed" }), /at most 60 words.*coach_say's plan/);
+  assert.match(guide({ event: "move", unsure: "yes" }), /weren't sure here/);
   assert.match(guide({ event: "new_game" }), /once per turn/);
 });

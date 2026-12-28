@@ -96,6 +96,17 @@ const PLAN_WAITS = 4;
 /** A take back this short doesn't throw the plan away. */
 const PLAN_SURVIVES = 6;
 
+/** A position where the student tried moves in What if? before choosing: they weren't sure what to play. */
+export interface Unsure {
+  tried: { san: string; quality: MoveClass; verdict: string }[];
+  /** They pressed "Reveal best", so finding that move wasn't their own work. */
+  revealed: string | null;
+  /** What they went on to play, once they have. */
+  played: { ply: number; san: string; quality: MoveClass; best: string } | null;
+  /** The coach has heard about it. */
+  told: boolean;
+}
+
 /** One half-move of the game, for browsing back through it. */
 export interface PlyInfo {
   san: string;
@@ -192,6 +203,8 @@ export class Game {
   retried: { ply: number; fen: string; review: MoveReview }[] = [];
   /** Hints asked for, by position. */
   hintsAsked = new Map<string, number>();
+  /** Where the student used What if? to decide, by position. */
+  unsure = new Map<string, Unsure>();
   /** Identifies this game in the student's profile. */
   gameId = "";
   /** Evaluations seen so far, by FEN (White's view). */
@@ -242,6 +255,7 @@ export class Game {
     this.reviews = [];
     this.retried = [];
     this.hintsAsked.clear();
+    this.unsure.clear();
     this.gameId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     this.evalByFen.clear();
     this.bump();
@@ -262,6 +276,21 @@ export class Game {
   /** Bad moves already tried, and taken back, in a position. */
   badTries(fen: string): number {
     return this.retried.filter((r) => r.fen === fen).length;
+  }
+
+  /** The position the student is choosing a move in: after a mistake, the one they could take back to. */
+  get decisionFen(): string | null {
+    if (this.waiting?.reason === "mistake") return this.fenAt(this.plyCount - 1);
+    return this.isPlayersTurn ? this.fen : null;
+  }
+
+  /** The student tried a move in What if? (or had the best one revealed) while choosing their move. */
+  noteTry(fen: string, t: Unsure["tried"][number], revealed: boolean) {
+    const u = this.unsure.get(fen) ?? { tried: [], revealed: null, played: null, told: false };
+    if (revealed) u.revealed = t.san;
+    else if (!u.tried.some((x) => x.san === t.san)) u.tried.push(t);
+    u.told = false;
+    this.unsure.set(fen, u);
   }
 
   /** Side to move after `ply` half-moves. */

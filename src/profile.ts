@@ -24,19 +24,34 @@ export interface GameRecord {
   result: string | null;
 }
 
+/** A position the student explored with What if? before choosing. The position is kept so it can be practised. */
+export interface UnsureRecord {
+  game: string;
+  date: string;
+  move: string;
+  fen: string;
+  phase: string;
+  tried: string[];
+  revealed: boolean;
+  classification: string;
+  best: string;
+}
+
 interface ProfileData {
   version: 1;
   games: GameRecord[];
   mistakes: MistakeRecord[];
+  unsure: UnsureRecord[];
 }
 
 const MAX_GAMES = 200;
 const MAX_MISTAKES = 1000;
+const MAX_UNSURE = 1000;
 
 const file = () => path.join(process.env.CHESS_TUTOR_HOME ?? path.join(os.homedir(), ".chess-tutor"), "profile.json");
 
 export class Profile {
-  private data: ProfileData = { version: 1, games: [], mistakes: [] };
+  private data: ProfileData = { version: 1, games: [], mistakes: [], unsure: [] };
   private loadedFrom: string | null = null;
 
   private load() {
@@ -45,9 +60,10 @@ export class Profile {
     this.loadedFrom = f;
     try {
       const d = JSON.parse(fs.readFileSync(f, "utf-8")) as ProfileData;
-      if (d.version === 1) this.data = { version: 1, games: d.games ?? [], mistakes: d.mistakes ?? [] };
+      if (d.version === 1)
+        this.data = { version: 1, games: d.games ?? [], mistakes: d.mistakes ?? [], unsure: d.unsure ?? [] };
     } catch {
-      this.data = { version: 1, games: [], mistakes: [] };
+      this.data = { version: 1, games: [], mistakes: [], unsure: [] };
     }
   }
 
@@ -84,20 +100,32 @@ export class Profile {
     this.save();
   }
 
+  recordUnsure(u: Omit<UnsureRecord, "date">) {
+    this.load();
+    this.data.unsure.push({ ...u, date: new Date().toISOString() });
+    this.data.unsure = this.data.unsure.slice(-MAX_UNSURE);
+    this.save();
+  }
+
   /** Mistakes from the last `games` games, most recent last. */
-  recent(games = 10): { games: GameRecord[]; mistakes: MistakeRecord[] } {
+  recent(games = 10): { games: GameRecord[]; mistakes: MistakeRecord[]; unsure: UnsureRecord[] } {
     this.load();
     const gs = this.data.games.slice(-games);
     const ids = new Set(gs.map((g) => g.id));
-    return { games: gs, mistakes: this.data.mistakes.filter((m) => ids.has(m.game)) };
+    return {
+      games: gs,
+      mistakes: this.data.mistakes.filter((m) => ids.has(m.game)),
+      unsure: this.data.unsure.filter((u) => ids.has(u.game)),
+    };
   }
 
   /** The recurring patterns, in words, or null if there isn't enough history. */
   summary(games = 10, excludeGame?: string): string | null {
-    const { games: gs, mistakes: all } = this.recent(games);
+    const { games: gs, mistakes: all, unsure: allUnsure } = this.recent(games);
+    const unsure = allUnsure.filter((u) => u.game !== excludeGame);
     const mistakes = all.filter((m) => m.game !== excludeGame);
     const played = gs.filter((g) => g.id !== excludeGame).length;
-    if (!mistakes.length || played < 1) return null;
+    if (played < 1) return null;
     const tally = (key: "motifs" | "missed") => {
       const counts = new Map<string, { n: number; games: Set<string>; example: MistakeRecord }>();
       for (const m of mistakes)
@@ -112,7 +140,7 @@ export class Profile {
     };
     const fell = tally("motifs").slice(0, 4);
     const missed = tally("missed").slice(0, 3);
-    if (!fell.length && !missed.length) return null;
+    if (!fell.length && !missed.length && unsure.length < 3) return null;
     const lines = [
       `Student profile, last ${played} game${played === 1 ? "" : "s"} (${mistakes.length} inaccuracies or worse):`,
     ];
@@ -124,6 +152,12 @@ export class Profile {
       lines.push(
         `- Missed their own: ${t}, ${c.n} times (latest: played ${c.example.move} instead of ${c.example.best})`,
       );
+    if (unsure.length >= 3) {
+      const phases = new Map<string, number>();
+      for (const u of unsure) phases.set(u.phase, (phases.get(u.phase) ?? 0) + 1);
+      const split = [...phases].sort((a, b) => b[1] - a[1]).map(([p, n]) => `${p} ${n}`);
+      lines.push(`- Wasn't sure what to play (used What if? first) ${unsure.length} times: ${split.join(", ")}.`);
+    }
     return lines.join("\n");
   }
 }

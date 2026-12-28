@@ -23,10 +23,11 @@ import {
   levelInfo,
   Stockfish,
 } from "./engine.js";
-import { Game, type Settings, type Waiting } from "./game.js";
+import { Game, type Settings, type Unsure, type Waiting } from "./game.js";
 import { buildLine, type Explored, type ShownLine, trimToQuiet } from "./lines.js";
 import type { OpeningBook } from "./openings.js";
 import { Profile } from "./profile.js";
+import { readStrategy } from "./strategy.js";
 import { describeEffect, describePins, findPins, lineTactics, moveEffect } from "./tactics.js";
 
 export interface CoachEvent {
@@ -49,6 +50,15 @@ const SWEEP = { depth: 8, fine: 50, worse: 150 };
 const BAD = ["inaccuracy", "mistake", "blunder"];
 const PIECE_VALUE: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const SIDE = (c: Color) => (c === "w" ? "White" : "Black");
+
+/** What the student tried in What if?, and whether they were shown the answer. */
+function describeTries(u: Unsure): string {
+  const tried = u.tried.map((t) => `${t.san} (${t.quality}${BAD.includes(t.quality) ? `: ${t.verdict}` : ""})`);
+  return [
+    ...(tried.length ? [`tried ${tried.join(", ")}`] : []),
+    ...(u.revealed ? [`pressed Reveal best, which showed ${u.revealed}`] : []),
+  ].join(" and ");
+}
 
 /** How much to give away, by how often the student has already missed it or asked. */
 function hintStep(n: number): string {
@@ -157,6 +167,8 @@ export class Tutor {
       const before = await this.analyse();
       const wasInBook = g.openingStatus().inBook;
       const plyIndex = g.plyCount;
+      const unsure = g.unsure.get(g.fen);
+      const decidedFen = g.fen;
       const moveNo = Math.floor(plyIndex / 2) + 1;
       const played = g.applyMove({ from, to, promotion });
       const inBook = g.openingStatus().inBook;
@@ -184,6 +196,10 @@ export class Tutor {
         }
       }
 
+      // Using What if? first means they didn't know what to play: worth telling the coach, and remembering.
+      const doubt = unsure && !unsure.told ? this.noteChoice(unsure, decidedFen, plyIndex, played.san) : null;
+      const withDoubt = (e: CoachEvent): CoachEvent => (doubt ? { ...e, meta: { ...e.meta, unsure: "yes" } } : e);
+
       // Should the opponent wait so the coach can comment on this move first?
       const mode = g.settings.coachMode;
       // Judged by the engine's review: a "hanging" piece can be fine (gambits, opening pawns).
@@ -200,6 +216,7 @@ export class Tutor {
           g.waiting.better = buildLine(g.fenAt(plyIndex), trimToQuiet(bestLine), "A better move", g.playerColor);
         }
         const extra = mistake ? await this.punishChance() : [];
+        if (doubt) extra.push(doubt);
         if (mistake) {
           const tries = g.badTries(g.fenAt(plyIndex)) + 1;
           if (tries > 1) extra.push(`This is the student's bad try number ${tries} in this position.`);
@@ -209,7 +226,9 @@ export class Tutor {
         g.bump();
         const allows = g.waiting.allows;
         return {
-          ...this.moveEvent(moveNo, played, null, loosePieces(g.fen), null, wasInBook && !inBook, g.waiting, extra),
+          ...withDoubt(
+            this.moveEvent(moveNo, played, null, loosePieces(g.fen), null, wasInBook && !inBook, g.waiting, extra),
+          ),
           ...(allows ? { line: { ...allows, title: `Why ${played.san} doesn't work` } } : {}),
         };
       }
@@ -217,6 +236,7 @@ export class Tutor {
       const replyFen = g.fen;
       const reply = g.isGameOver ? null : await this.engineReply();
       const extra = reply ? [`What the reply does: ${describeEffect(moveEffect(replyFen, reply.san, played))}.`] : [];
+      if (doubt) extra.push(doubt);
       const critical = await this.critical();
       if (critical) extra.push(critical);
       const options = await this.options();
@@ -230,9 +250,38 @@ export class Tutor {
       else g.bump();
 
       const justLeftBook = wasInBook && !g.openingStatus().inBook;
-      const event = this.moveEvent(moveNo, played, reply, loose, threat, justLeftBook, null, extra, critical !== null);
+      const speakUp = critical !== null || doubt !== null;
+      const event = withDoubt(this.moveEvent(moveNo, played, reply, loose, threat, justLeftBook, null, extra, speakUp));
       return plan ? { ...event, meta: { ...event.meta, plan: "needed" } } : event;
     });
+  }
+
+  /** The student has played in a position they explored first: record it, and put it in words for the coach. */
+  private noteChoice(u: Unsure, fen: string, ply: number, san: string): string {
+    const g = this.game;
+    const r = g.reviews[ply];
+    u.told = true;
+    if (r) {
+      u.played = { ply, san, quality: r.classification, best: r.bestSan };
+      this.profile.recordUnsure({
+        game: g.gameId,
+        move: g.moveLabel(ply, san),
+        fen,
+        phase: readStrategy(fen).phase,
+        tried: u.tried.map((t) => t.san),
+        revealed: u.revealed !== null,
+        classification: r.classification,
+        best: r.bestSan,
+      });
+    }
+    return `The student wasn't sure what to play here. Before ${san} they used What if? and ${describeTries(u)}.`;
+  }
+
+  /** What they've tried so far in the position they're choosing in, for a hint or a question; null if nothing. */
+  triesSoFar(): string | null {
+    const fen = this.game.decisionFen;
+    const u = fen ? this.game.unsure.get(fen) : undefined;
+    return u ? `The student isn't sure what to play: in What if? they have ${describeTries(u)}.` : null;
   }
 
   /** "Best move after mine" mode: the board says it straight away, without waiting for the coach. */
@@ -390,6 +439,7 @@ export class Tutor {
       return [
         "The student pressed the Hint button.",
         hintStep(asked + g.badTries(g.fen)),
+        ...[this.triesSoFar()].filter((t) => t !== null),
         ...(options ? [options] : []),
         "",
         g.describe(),
@@ -418,17 +468,20 @@ export class Tutor {
       ? { fen: c.fen(), result: c.isCheckmate() ? ("checkmate" as const) : ("draw" as const) }
       : await this.engine.analyse(c.fen(), { depth: EVAL_DEPTH });
     const r = reviewMove(m.san, m.lan, before, after, false);
+    const verdict = BAD.includes(r.classification)
+      ? describeLoss(r)
+      : r.classification === "best"
+        ? "As good as it gets here"
+        : "A sound choice";
+    // Checked now, not before the analysis: they may have moved on. Looking back at old positions doesn't count.
+    if (this.game.decisionFen === fen)
+      this.game.noteTry(fen, { san: m.san, quality: r.classification, verdict }, move === undefined);
     const line = buildLine(fen, trimToQuiet([m.san, ...r.replyLine]), m.san, m.color);
-    const loss = describeLoss(r);
     return {
       plies: buildLine(fen, [m.san, ...r.replyLine.slice(0, 1)], m.san, m.color).plies,
       quality: r.classification,
       eval: r.evalAfter,
-      verdict: BAD.includes(r.classification)
-        ? `${loss[0].toUpperCase()}${loss.slice(1)}`
-        : r.classification === "best"
-          ? "As good as it gets here"
-          : "A sound choice",
+      verdict: `${verdict[0].toUpperCase()}${verdict.slice(1)}`,
       line,
     };
   }
@@ -620,6 +673,16 @@ export class Tutor {
         `Taken back and retried (the student made these, then tried again${worst.length < g.retried.length ? `; the ${worst.length} costliest of ${g.retried.length}` : ""}):`,
       );
       for (const { ply, review } of worst) lines.push(`- ${describe(ply, review)}`);
+    }
+    const unsure = [...g.unsure.values()].filter((u) => u.played).sort((a, b) => a.played!.ply - b.played!.ply);
+    if (unsure.length) {
+      lines.push("", "Where the student wasn't sure and used What if? before choosing:");
+      for (const u of unsure) {
+        const p = u.played!;
+        lines.push(
+          `- ${label(p.ply, p.san)}: ${describeTries(u)}, then played ${p.san} (${p.quality}${p.san === p.best ? "" : `; best was ${p.best}`}).`,
+        );
+      }
     }
     const tally = new Map<string, number>();
     for (const r of [...bad.map((x) => x.r), ...g.retried.map((x) => x.review)])

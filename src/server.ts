@@ -134,6 +134,7 @@ async function handleHint() {
 const ExploringSchema = z.object({ ply: z.number().int().min(0), moves: z.array(z.string().max(12)).max(200) });
 
 async function handleQuestion(text: string, exploring?: z.infer<typeof ExploringSchema>) {
+  const tries = tutor.triesSoFar();
   if (exploring) {
     const c = new Chess(game.fenAt(exploring.ply));
     for (const m of exploring.moves) c.move(m);
@@ -144,6 +145,7 @@ async function handleQuestion(text: string, exploring?: z.infer<typeof Exploring
         `They are EXPLORING, not playing: from ply ${exploring.ply} of the game they tried ${exploring.moves.join(" ") || "(nothing yet)"}. The question is most likely about that position (pass its FEN to try_move or analyse_position). To attach a line there, use ply ${exploring.ply} and start it with the moves they tried:`,
         `FEN: ${c.fen()}`,
         c.ascii(),
+        ...(tries ? [tries] : []),
         ...(c.isGameOver() ? [] : [describeContacts(c.fen()), describeStrategy(c.fen(), game.playerColor)]),
         "",
         "The real game, for reference:",
@@ -155,7 +157,13 @@ async function handleQuestion(text: string, exploring?: z.infer<typeof Exploring
   const fen = game.fen;
   const options = await tutor.currentOptions();
   await inbox.question(
-    [`Student asks: ${text}`, ...(options && game.fen === fen ? ["", options] : []), "", game.describe()].join("\n"),
+    [
+      `Student asks: ${text}`,
+      ...(tries ? [tries] : []),
+      ...(options && game.fen === fen ? ["", options] : []),
+      "",
+      game.describe(),
+    ].join("\n"),
   );
 }
 

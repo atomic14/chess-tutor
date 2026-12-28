@@ -103,3 +103,37 @@ test("no 'threat' worth hundreds of pawns when the student has a forced mate", a
   await tutor.newGame("w", "7k/8/5K2/8/8/8/r7/6Q1 w - - 0 1");
   assert.match(describeThreat(await tutor.threat()), /no serious threat/);
 });
+
+test("trying moves in What if? tells the coach the student wasn't sure, once", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  tutor.updateSettings({ coachMode: "mistakes" });
+  await tutor.explore(BLUNDER_FEN, { from: "f3", to: "f7" });
+  await tutor.explore(BLUNDER_FEN, { from: "f1", to: "c4" });
+  await tutor.explore("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", { from: "e2", to: "e4" }); // not the game's position
+  assert.match(await tutor.hint(), /isn't sure what to play: in What if\? they have tried Qxf7\+ \(blunder: .*Bc4/);
+  const ev = await tutor.playerMove("f1", "c4");
+  assert.equal(ev.meta.unsure, "yes");
+  assert.ok(ev.notify, "worth a comment even when the coach only speaks up for mistakes");
+  assert.match(ev.text, /wasn't sure what to play here. Before Bc4 they used What if\? and tried Qxf7\+/);
+  assert.doesNotMatch(ev.text, /tried [^.]*e4/);
+  assert.match(tutor.reviewGame(), /used What if\? before choosing:\n- 3\.Bc4: tried Qxf7\+/);
+  const saved = tutor.profile.recent(1).unsure;
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].fen, BLUNDER_FEN);
+  await tutor.takeback();
+  assert.equal((await tutor.playerMove("f1", "c4")).meta.unsure, undefined, "not repeated after a take back");
+  await tutor.newGame("w", BLUNDER_FEN);
+  assert.equal(tutor.triesSoFar(), null);
+});
+
+test("exploring after a mistake counts for the position before it, and a revealed move is reported as shown", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  tutor.updateSettings({ coachMode: "turn" });
+  assert.equal((await tutor.playerMove("f3", "f7")).meta.unsure, undefined);
+  const best = await tutor.explore(BLUNDER_FEN);
+  await tutor.takeback();
+  const { from, to } = best.plies[0];
+  const ev = await tutor.playerMove(from, to);
+  assert.equal(ev.meta.unsure, "yes");
+  assert.match(ev.text, /pressed Reveal best, which showed/);
+});
