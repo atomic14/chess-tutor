@@ -137,3 +137,20 @@ test("exploring after a mistake counts for the position before it, and a reveale
   assert.equal(ev.meta.unsure, "yes");
   assert.match(ev.text, /pressed Reveal best, which showed/);
 });
+
+test("the student's questions are kept in order with the coach's messages", async () => {
+  await tutor.newGame("w");
+  const g = tutor.game;
+  g.say("Welcome");
+  g.ask("Why e4?");
+  g.say("It takes the centre");
+  const { coach, questions } = g.snapshot();
+  assert.deepEqual(
+    questions.map((q) => q.text),
+    ["Why e4?"],
+  );
+  assert.equal(questions[0].afterCoachId, coach[0].id);
+  assert.ok(coach[1].id > questions[0].afterCoachId, "the answer comes after the question");
+  await tutor.newGame("w");
+  assert.equal(g.snapshot().questions.length, 0);
+});

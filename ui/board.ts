@@ -1278,6 +1278,8 @@ function replay(id: number, { firstOnly = false } = {}) {
 /** Rendered coach messages by id. Updated in place, so speech starting and stopping doesn't
  * rebuild the panel (which replayed the fade-in and made the scroll bar flash). */
 const coachEls = new Map<number, HTMLElement>();
+/** The same for the student's own questions. */
+const questionEls = new Map<number, HTMLElement>();
 
 function renderCoach(s: GameSnapshot) {
   const coach = $("coach");
@@ -1290,13 +1292,33 @@ function renderCoach(s: GameSnapshot) {
       coachEls.delete(id);
     }
   }
+  const asked = new Set(s.questions.map((q) => q.id));
+  for (const [id, el] of questionEls) {
+    if (!asked.has(id)) {
+      el.remove();
+      questionEls.delete(id);
+    }
+  }
   const empty = coach.querySelector(".empty");
-  if (s.coach.length) empty?.remove();
+  if (s.coach.length || s.questions.length) empty?.remove();
   else if (!empty) {
     coach.innerHTML = `<div class="empty">Make a move and your coach will comment here. Hover over pieces, moves and buttons for explanations.</div>`;
   }
   let added = false;
+  /** Add the questions asked before coach message `id`. */
+  const addQuestions = (id: number) => {
+    for (const q of s.questions) {
+      if (q.afterCoachId >= id || questionEls.has(q.id)) continue;
+      const d = document.createElement("div");
+      d.className = "msg mine";
+      d.textContent = q.text;
+      coach.appendChild(d);
+      questionEls.set(q.id, d);
+      added = true;
+    }
+  };
   for (const m of s.coach) {
+    addQuestions(m.id);
     let d = coachEls.get(m.id);
     if (!d) {
       d = document.createElement("div");
@@ -1324,6 +1346,7 @@ function renderCoach(s: GameSnapshot) {
     const b = d.querySelector<HTMLElement>(".replay");
     if (b) b.dataset.tip = m.id === speakingId ? "Playing… click to start again" : "Read this message aloud";
   }
+  addQuestions(Infinity);
   const sp = s.speech;
   const st = $("speech-status");
   st.textContent = !s.settings.speak

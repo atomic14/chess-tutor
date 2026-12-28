@@ -29,6 +29,14 @@ export interface CoachMessage {
   ply: number;
 }
 
+/** Something the student asked. Kept apart from the coach's messages, which are read aloud and waited for. */
+export interface Question {
+  id: number;
+  text: string;
+  /** The coach message it came after (0 if none), to show the conversation in order. */
+  afterCoachId: number;
+}
+
 /**
  * When the board pushes moves to Claude, and whether the opponent waits for the coach:
  *  step      the coach comments on the student's move, then (after Continue) on the opponent's reply
@@ -137,6 +145,7 @@ export interface GameSnapshot {
   arrows: Arrow[];
   highlights: Highlight[];
   coach: CoachMessage[];
+  questions: Question[];
   settings: Settings;
   opening: OpeningSnapshot | null;
   /** Evaluation from White's point of view, e.g. "+0.3", "M2" */
@@ -175,6 +184,8 @@ export class Game {
   arrows: Arrow[] = [];
   highlights: Highlight[] = [];
   coach: CoachMessage[] = [];
+  questions: Question[] = [];
+  private nextQuestionId = 1;
   settings: Settings = {
     coachMode: "turn",
     level: 2,
@@ -247,6 +258,7 @@ export class Game {
     this.arrows = [];
     this.highlights = [];
     this.coach = [];
+    this.questions = [];
     this.lastMove = null;
     this.review = null;
     this.evalText = null;
@@ -373,6 +385,13 @@ export class Game {
     return this.nextCoachId - 1;
   }
 
+  /** Show the student's question in the conversation. */
+  ask(text: string) {
+    this.questions.push({ id: this.nextQuestionId++, text, afterCoachId: this.lastCoachId });
+    if (this.questions.length > 50) this.questions.shift();
+    this.bump();
+  }
+
   say(text: string, arrows?: Arrow[], highlights?: Highlight[], lines: ShownLine[] = []) {
     this.coach.push({
       id: this.nextCoachId++,
@@ -487,6 +506,7 @@ export class Game {
       arrows: this.arrows,
       highlights: this.highlights,
       coach: this.coach,
+      questions: this.questions,
       settings: this.settings,
       opening: this.openingSnapshot(),
       eval: this.evalText,

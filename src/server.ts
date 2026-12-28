@@ -127,7 +127,9 @@ async function handleRewind(ply?: number) {
 }
 
 async function handleHint() {
-  await inbox.question(await tutor.hint(), "hint");
+  const event = await tutor.hint();
+  game.ask("Can I have a hint?");
+  await inbox.question(event, "hint");
 }
 
 /** What the student has on the board while exploring: moves played from a position of the real game. */
@@ -138,6 +140,7 @@ async function handleQuestion(text: string, exploring?: z.infer<typeof Exploring
   if (exploring) {
     const c = new Chess(game.fenAt(exploring.ply));
     for (const m of exploring.moves) c.move(m);
+    game.ask(text);
     await inbox.question(
       [
         `Student asks: ${text}`,
@@ -154,6 +157,7 @@ async function handleQuestion(text: string, exploring?: z.infer<typeof Exploring
     );
     return;
   }
+  game.ask(text);
   const fen = game.fen;
   const options = await tutor.currentOptions();
   await inbox.question(
