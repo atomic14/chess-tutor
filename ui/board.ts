@@ -568,7 +568,8 @@ function render(opts: { preview?: Sq; animate?: Sq | null; thinking?: boolean } 
     const el = document.createElement("div");
     const fileIdx = FILES.indexOf(sq[0]),
       rank = Number(sq[1]);
-    el.className = `sq ${(fileIdx + rank) % 2 === 1 ? "light" : "dark"}`;
+    // fileIdx counts from 0 and rank from 1, so a1 (0 + 1) is odd: odd squares are the dark ones.
+    el.className = `sq ${(fileIdx + rank) % 2 === 1 ? "dark" : "light"}`;
     el.dataset.sq = sq;
     if (lastMove && (lastMove.from === sq || lastMove.to === sq)) el.classList.add("last");
     if (selected === sq) el.classList.add("sel");
