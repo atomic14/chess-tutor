@@ -1386,6 +1386,31 @@ async function act(fn: () => Promise<GameSnapshot>, opts: { quiet?: boolean } = 
   render({ animate: engineOpened ? state.lastMove : null });
 }
 
+let takingBack = false;
+
+/**
+ * Take back the last turn. A click while the opponent is thinking counts too: it waits for the
+ * reply, then takes both moves back. More clicks before that's done don't undo any further.
+ */
+async function takeBack() {
+  if (takingBack || !state) return;
+  takingBack = true;
+  const button = $<HTMLButtonElement>("takeback");
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "↶ Taking back…";
+  try {
+    while (busy) await sleep(50);
+    awaitingCoach = null;
+    viewPly = null;
+    await act(() => backend.takeback(), { quiet: true });
+  } finally {
+    takingBack = false;
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
 /** Player move: show it at once, pause as if the opponent were thinking, then slide in the reply. */
 async function playMove(move: Sq) {
   if (busy || !state) return;
@@ -1520,12 +1545,14 @@ function onSquare(sq: string) {
 
 /** Fetch state now (on a push from the server) as well as on the polling timer. */
 async function refresh() {
-  if (busy) {
+  // While taking back, the server undoes the moves first and then analyses: show that straight away.
+  if (busy && !takingBack) {
     setTimeout(() => void refresh(), 250);
     return;
   } // e.g. mid-move: catch up right after
   try {
     const s = await backend.state();
+    if (takingBack && state && s.history.length >= state.history.length) return;
     if (!state || s.version !== state.version) {
       const moved = state && s.history.length > state.history.length;
       state = s;
@@ -1566,11 +1593,7 @@ async function main() {
     viewPly = null;
     void act(() => backend.newGame("b"), { quiet: true });
   };
-  $("takeback").onclick = () => {
-    awaitingCoach = null;
-    viewPly = null;
-    void act(() => backend.takeback(), { quiet: true });
-  };
+  $("takeback").onclick = () => void takeBack();
   $("nav-start").onclick = () => goTo(0);
   $("nav-prev").onclick = () => goTo(position() - 1);
   $("nav-next").onclick = () => goTo(position() + 1);
@@ -1614,7 +1637,7 @@ async function main() {
   };
   $("continue").onclick = () => void continueGame();
   $("skip-speech").onclick = () => skipSpeech();
-  $("wait-takeback").onclick = () => $("takeback").click();
+  $("wait-takeback").onclick = () => void takeBack();
   document.addEventListener("keydown", (e) => {
     const tag = (e.target as HTMLElement).tagName;
     if (!state || tag === "INPUT" || tag === "SELECT") return;
