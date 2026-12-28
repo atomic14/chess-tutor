@@ -25,6 +25,7 @@ import type { Arrow, Highlight } from "./game.js";
 import { CoachInbox } from "./inbox.js";
 import { buildLine, MAX_LINE_PLIES, type ShownLine } from "./lines.js";
 import { describeOpening, OpeningBook } from "./openings.js";
+import { describeContacts, describeStrategy } from "./strategy.js";
 import { describePins, findPins } from "./tactics.js";
 import { Speech, VOICES } from "./tts.js";
 import { Tutor } from "./tutor.js";
@@ -143,6 +144,7 @@ async function handleQuestion(text: string, exploring?: z.infer<typeof Exploring
         `They are EXPLORING, not playing: from ply ${exploring.ply} of the game they tried ${exploring.moves.join(" ") || "(nothing yet)"}. The question is most likely about that position (pass its FEN to try_move or analyse_position). To attach a line there, use ply ${exploring.ply} and start it with the moves they tried:`,
         `FEN: ${c.fen()}`,
         c.ascii(),
+        ...(c.isGameOver() ? [] : [describeContacts(c.fen()), describeStrategy(c.fen(), game.playerColor)]),
         "",
         "The real game, for reference:",
         game.describe(),
@@ -469,9 +471,16 @@ server.registerTool(
         .max(3)
         .optional()
         .describe("Lines the student can play through on the board, without changing the game"),
+      plan: z
+        .string()
+        .max(160)
+        .optional()
+        .describe(
+          "The student's long-term plan in one sentence of at most 20 words. Stays beside the board until you change it. Only when an event says a plan is needed, or they ask for one",
+        ),
     }),
   },
-  async ({ message, arrows, highlights, lines }) => {
+  async ({ message, arrows, highlights, lines, plan }) => {
     // Worked out before waiting for the inbox: they belong to the position the coach was looking at.
     const shown: { line: ShownLine; fromCurrent: boolean }[] = [];
     const problems: string[] = [];
@@ -494,6 +503,7 @@ server.registerTool(
     if (verdict.takenBack?.line) kept.push(verdict.takenBack.line);
     if (verdict.moved) game.say(message, undefined, undefined, kept);
     else game.say(message, arrows as Arrow[] | undefined, highlights as Highlight[] | undefined, kept);
+    if (plan?.trim()) game.setPlan(plan.trim());
     prefetchSpeech(message);
     if (verdict.takenBack)
       return text(

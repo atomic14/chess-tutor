@@ -333,3 +333,15 @@ test("tactics: taking back after a trade is a recapture, taking an undefended qu
   assert.ok(d4.recapture);
   assert.ok(!d4.motifs.includes("hanging piece"));
 });
+
+test("every legal move has a verdict, and a calm turn without a plan asks for one", async () => {
+  await tutor.newGame("w", "r2q1rk1/pp2bppp/2n1bn2/3p4/3P4/2N1BN2/PP2BPPP/R2Q1RK1 w - - 4 11");
+  tutor.updateSettings({ coachMode: "turn" });
+  const options = (await tutor.currentOptions()) ?? "";
+  const listed = options.split("Every other legal move")[1];
+  assert.ok(listed, "the quick check is there");
+  const named = new Set(options.match(/[KQRBNa-hO][\w+#=-]*/g));
+  for (const san of new Chess(tutor.game.fen).moves()) assert.ok(named.has(san), `${san} has no verdict`);
+  const ev = await tutor.playerMove("h2", "h3");
+  assert.ok(ev.meta.plan === "needed" || /Critical moment|threatens/.test(ev.text), ev.text);
+});

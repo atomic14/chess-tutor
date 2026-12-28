@@ -5,6 +5,7 @@ import { Chess, type Color, type Move, type Square } from "chess.js";
 import type { MoveClass, MoveReview } from "./analysis.js";
 import type { ShownLine } from "./lines.js";
 import { describeOpening, type OpeningBook, type OpeningStatus } from "./openings.js";
+import { describeContacts, describeStrategy, planKey } from "./strategy.js";
 import { speechParts } from "./tts.js";
 
 export interface Arrow {
@@ -78,6 +79,21 @@ export interface OpeningSnapshot {
   continuations: { san: string; name?: string; from: Square; to: Square }[];
 }
 
+/** What the student is aiming for in the long run, as the coach put it. */
+export interface Plan {
+  text: string;
+  /** Half-moves played when it was made. */
+  ply: number;
+  /** What the position was like then (planKey): when that changes, the plan needs another look. */
+  key: string;
+}
+
+/** Half-moves a plan is left alone for, and after which it's looked at again in any case. */
+const PLAN_SETTLES = 8;
+const PLAN_AGES = 24;
+/** A take back this short doesn't throw the plan away. */
+const PLAN_SURVIVES = 6;
+
 /** One half-move of the game, for browsing back through it. */
 export interface PlyInfo {
   san: string;
@@ -121,6 +137,8 @@ export interface GameSnapshot {
   speech: { status: string; error: string | null };
   /** Set while the opponent waits for the coach (the student can take back or continue). */
   waiting: Waiting | null;
+  /** The student's long-term plan, once the coach has given one. */
+  plan: string | null;
 }
 
 export const formatMoves = (sans: string[], firstMoveNumber = 1, blackFirst = false) => {
@@ -155,6 +173,7 @@ export class Game {
   };
   speech: GameSnapshot["speech"] = { status: "off", error: null };
   waiting: Waiting | null = null;
+  plan: Plan | null = null;
   private nextCoachId = 1;
   evalText: string | null = null;
   review: MoveReview | null = null;
@@ -206,6 +225,7 @@ export class Game {
     this.startFen = this.chess.fen();
     this.playerColor = color;
     this.waiting = null;
+    this.plan = null;
     this.arrows = [];
     this.highlights = [];
     this.coach = [];
@@ -279,6 +299,8 @@ export class Game {
     this.quality.length = Math.min(this.quality.length, target);
     this.lossCp.length = Math.min(this.lossCp.length, target);
     this.waiting = null;
+    if (this.plan && target < this.plan.ply - PLAN_SURVIVES) this.plan = null;
+    else if (this.plan) this.plan.ply = Math.min(this.plan.ply, target);
     const last = this.chess.history({ verbose: true }).at(-1);
     this.lastMove = last ? { from: last.from, to: last.to } : null;
     this.arrows = [];
@@ -329,6 +351,26 @@ export class Game {
     if (arrows) this.arrows = arrows;
     if (highlights) this.highlights = highlights;
     this.bump();
+  }
+
+  setPlan(text: string) {
+    this.plan = { text, ply: this.plyCount, key: planKey(this.fen, this.playerColor) };
+    this.bump();
+  }
+
+  /** Why the student needs a plan now, or a new one; null while the current one holds. */
+  planDue(): string | null {
+    if (this.isGameOver) return null;
+    if (!this.plan) {
+      const moveNo = Number(this.fen.split(" ")[5]);
+      const inBook = this.book.continuations(this.fen).length > 0;
+      return moveNo >= (inBook ? 9 : 6) ? "the student has no long-term plan yet" : null;
+    }
+    const age = this.plyCount - this.plan.ply;
+    if (age >= PLAN_AGES) return "the plan is a dozen moves old";
+    if (age >= PLAN_SETTLES && planKey(this.fen, this.playerColor) !== this.plan.key)
+      return "the position has changed since the plan was made";
+    return null;
   }
 
   updateSettings(s: Partial<Settings>) {
@@ -407,6 +449,7 @@ export class Game {
       startEval: this.evalByFen.get(this.startFen) ?? null,
       speech: this.speech,
       waiting: this.waiting,
+      plan: this.plan?.text ?? null,
       plies: c.history({ verbose: true }).map((m, i) => ({
         san: m.san,
         from: m.from,
@@ -433,6 +476,8 @@ export class Game {
       "Board (White at bottom, uppercase = White):",
       c.ascii(),
       `Legal moves for side to move: ${c.moves().join(", ") || "(none)"}`,
+      ...(c.isGameOver() ? [] : [describeContacts(c.fen()), describeStrategy(c.fen(), this.playerColor)]),
+      ...(this.plan ? [`The student's plan, shown beside the board: ${this.plan.text}`] : []),
     ].join("\n");
   }
 }

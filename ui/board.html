@@ -171,6 +171,8 @@
   #speak-toggle { padding: 5px 9px; font-size: 14px; }
   #speak-toggle.off { opacity: .6; }
   #skip-speech { padding: 5px 10px; font-size: 12.5px; }
+  #plan { font-size: 12.5px; line-height: 1.4; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
+  #plan b { color: var(--accent); }
   #coach { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; padding-right: 2px; }
   .msg { position: relative; background: var(--surface-2); border-radius: 4px 12px 12px 12px; padding: 9px 34px 9px 12px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; border: 1px solid transparent; animation: appear .25s ease; }
   .msg.latest { border-color: rgba(227,176,75,.3); }
@@ -342,6 +344,7 @@
         <button type="button" id="skip-speech" class="hidden" data-tip="Skip the rest of this message <span class='t-muted'>(Space or Esc)</span>. In step-by-step mode your opponent replies straight away.">Skip ⏭</button>
         <button type="button" id="speak-toggle" data-tip="Read the coach's messages aloud, or mute them.">🔊</button>
       </div>
+      <div id="plan" class="hidden" data-tip="What you're aiming for over the next several moves. Your coach updates it when the position changes."><b>Your plan</b> <span id="plan-text"></span></div>
       <div id="coach"></div>
       <div id="thinking"></div>
       <form id="ask"><input type="text" id="question" placeholder="Ask your coach anything…" autocomplete="off" /><button type="submit" class="primary">Ask</button><button type="button" id="hint" data-tip="A nudge from your coach. Ask again in the same position and the hint gets more specific.">Hint</button></form>

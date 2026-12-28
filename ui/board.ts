@@ -1281,6 +1281,8 @@ const coachEls = new Map<number, HTMLElement>();
 
 function renderCoach(s: GameSnapshot) {
   const coach = $("coach");
+  $("plan").classList.toggle("hidden", !s.plan);
+  $("plan-text").textContent = s.plan ?? "";
   const ids = new Set(s.coach.map((m) => m.id));
   for (const [id, el] of coachEls) {
     if (!ids.has(id)) {

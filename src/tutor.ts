@@ -44,6 +44,8 @@ const EVAL_DEPTH = 14;
 const OPTIONS = 5;
 /** Captures and checks outside those candidates that are checked too, and how bad one must be to mention (centipawns). */
 const TEMPTING = { max: 3, depth: 12, minLoss: 150 };
+/** Every other legal move gets a quick look, so the coach never has to guess about one it mentions. */
+const SWEEP = { depth: 8, fine: 50, worse: 150 };
 const BAD = ["inaccuracy", "mistake", "blunder"];
 const PIECE_VALUE: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const SIDE = (c: Color) => (c === "w" ? "White" : "Black");
@@ -222,11 +224,14 @@ export class Tutor {
       await this.refreshEval();
       const loose = loosePieces(g.fen);
       const threat = g.isPlayersTurn ? await this.threat() : null;
+      const plan = this.planRequest(critical === null && (threat === null || threat.gainCp < 150));
+      if (plan) extra.push(plan);
       if (mode === "best" && g.review && !g.isGameOver) this.sayBest(plyIndex, g.review);
       else g.bump();
 
       const justLeftBook = wasInBook && !g.openingStatus().inBook;
-      return this.moveEvent(moveNo, played, reply, loose, threat, justLeftBook, null, extra, critical !== null);
+      const event = this.moveEvent(moveNo, played, reply, loose, threat, justLeftBook, null, extra, critical !== null);
+      return plan ? { ...event, meta: { ...event.meta, plan: "needed" } } : event;
     });
   }
 
@@ -266,12 +271,14 @@ export class Tutor {
       const pins = findPins(g.fen);
       if (pins.length) lines.push(`Pins: ${describePins(pins)}`);
       if (threat) lines.push(`Threat check: ${describeThreat(threat)}`);
+      const plan = this.planRequest(critical === null && (threat === null || threat.gainCp < 150));
+      if (plan) lines.push(plan);
       lines.push("", g.describe());
       const justLeftBook = wasInBook && !g.openingStatus().inBook;
       const mode = g.settings.coachMode;
       return {
         text: lines.join("\n"),
-        meta: { event: "opponent_move", move: reply.san },
+        meta: { event: "opponent_move", move: reply.san, ...(plan ? { plan: "needed" } : {}) },
         notify:
           mode === "step" ||
           (mode === "best" && g.isGameOver) ||
@@ -464,11 +471,44 @@ export class Tutor {
       if (!reply || a.lines[0].score.cp + reply.score.cp < TEMPTING.minLoss) continue;
       traps.push(`- ${describe([m.san, ...reply.pv], formatWhiteScore(reply.score, m.after))}`);
     }
+    const covered = new Set([...listed, ...traps.map((t) => t.slice(2, t.indexOf(" (")))]);
+    const rest = await this.sweep(fen, covered);
     return [
       "Options for the student now, already checked with Stockfish (for you: don't read them out or give the best move away; no need to check these again):",
       ...out,
       ...(traps.length ? ["Tempting captures and checks that are clearly worse:", ...traps] : []),
+      ...rest,
     ].join("\n");
+  }
+
+  /** A quick verdict on each legal move not already covered, with the answer that punishes the bad ones. */
+  private async sweep(fen: string, covered: Set<string>): Promise<string[]> {
+    const count = new Chess(fen).moves().length;
+    if (!this.engine || count <= covered.size) return [];
+    const a = await this.engine.analyse(fen, { depth: SWEEP.depth, multiPv: count });
+    const top = a.lines[0].score.cp;
+    const fine: string[] = [];
+    const worse: string[] = [];
+    const bad: string[] = [];
+    for (const l of a.lines) {
+      if (covered.has(l.san)) continue;
+      const loss = top - l.score.cp;
+      if (loss < SWEEP.fine) fine.push(l.san);
+      else if (loss < SWEEP.worse) worse.push(l.san);
+      else bad.push(`${l.san} (${formatWhiteScore(l.score, fen)}${l.pv[1] ? `, answer ${l.pv[1]}` : ""})`);
+    }
+    return [
+      "Every other legal move, from a quicker check:",
+      ...(fine.length ? [`- Fine: ${fine.join(", ")}`] : []),
+      ...(worse.length ? [`- A little worse: ${worse.join(", ")}`] : []),
+      ...(bad.length ? [`- Clearly worse: ${bad.join(", ")}`] : []),
+    ];
+  }
+
+  /** On a calm turn: ask the coach for a long-term plan if the student needs one. */
+  private planRequest(calm: boolean): string | null {
+    const due = calm && this.game.isPlayersTurn ? this.game.planDue() : null;
+    return due && `Plan needed: ${due}.`;
   }
 
   /**
