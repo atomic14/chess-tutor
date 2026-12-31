@@ -92,6 +92,8 @@ export interface Plan {
   text: string;
   /** Half-moves played when it was made. */
   ply: number;
+  /** The student came up with it, rather than the coach. */
+  own: boolean;
   /** What the position was like then (planKey): when that changes, the plan needs another look. */
   key: string;
 }
@@ -163,8 +165,10 @@ export interface GameSnapshot {
   speech: { status: string; error: string | null };
   /** Set while the opponent waits for the coach (the student can take back or continue). */
   waiting: Waiting | null;
-  /** The student's long-term plan, once the coach has given one. */
+  /** The long-term plan, once there is one. */
   plan: string | null;
+  /** The plan is the student's own idea, not the coach's suggestion. */
+  planIsOwn: boolean;
 }
 
 export const formatMoves = (sans: string[], firstMoveNumber = 1, blackFirst = false) => {
@@ -442,8 +446,9 @@ export class Game {
     this.bump();
   }
 
-  setPlan(text: string) {
-    this.plan = { text, ply: this.plyCount, key: planKey(this.fen, this.playerColor) };
+  /** A plan passed again unchanged still belongs to whoever thought of it. */
+  setPlan(text: string, own = this.plan?.text === text && this.plan.own) {
+    this.plan = { text, own, ply: this.plyCount, key: planKey(this.fen, this.playerColor) };
     this.planWanted = null;
     this.bump();
   }
@@ -555,6 +560,7 @@ export class Game {
       speech: this.speech,
       waiting: this.waiting,
       plan: this.plan?.text ?? null,
+      planIsOwn: this.plan?.own ?? false,
       plies: c.history({ verbose: true }).map((m, i) => ({
         san: m.san,
         from: m.from,
@@ -582,7 +588,11 @@ export class Game {
       c.ascii(),
       `Legal moves for side to move: ${(!this.ended && c.moves().join(", ")) || "(none)"}`,
       ...(this.isGameOver ? [] : [describeContacts(c.fen()), describeStrategy(c.fen(), this.playerColor)]),
-      ...(this.plan ? [`The student's plan, shown beside the board: ${this.plan.text}`] : []),
+      ...(this.plan
+        ? [
+            `${this.plan.own ? "The student's own plan" : 'The plan you suggested (say "the plan I suggested", never "your plan")'}, shown beside the board: ${this.plan.text}`,
+          ]
+        : []),
     ].join("\n");
   }
 }

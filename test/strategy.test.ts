@@ -56,7 +56,7 @@ test("a plan is asked for once the opening settles, kept, and renewed when the p
   g.setPlan("Walk the a-pawn up the board");
   assert.equal(g.planDue(), null);
   assert.equal(g.snapshot().plan, "Walk the a-pawn up the board");
-  assert.match(g.describe(), /The student's plan.*Walk the a-pawn/);
+  assert.match(g.describe(), /The plan you suggested \(.*never "your plan"\).*Walk the a-pawn/);
   for (const m of ["Kf1", "Kf8", "Ke2", "Ke8", "Ke3", "Ke7", "a4"]) g.applyMove(m);
   assert.equal(g.planDue(), null, "a new plan gets time to work");
   g.applyMove("Rxd1");
@@ -65,6 +65,19 @@ test("a plan is asked for once the opening settles, kept, and renewed when the p
   assert.ok(g.plan, "taking back a move or two keeps the plan");
   g.newGame("w");
   assert.equal(g.plan, null);
+});
+
+test("a plan is the coach's suggestion unless the student thought of it", () => {
+  const g = new Game(new OpeningBook());
+  g.setPlan("Attack on the kingside");
+  assert.equal(g.snapshot().planIsOwn, false);
+  g.setPlan("Attack on the kingside", true);
+  assert.equal(g.snapshot().planIsOwn, true);
+  assert.match(g.describe(), /The student's own plan.*Attack on the kingside/);
+  g.setPlan("Attack on the kingside");
+  assert.equal(g.snapshot().planIsOwn, true, "passing it again keeps it theirs");
+  g.setPlan("Trade into an endgame");
+  assert.equal(g.snapshot().planIsOwn, false);
 });
 
 test("a new plan waits for a calm turn, but not for long", () => {

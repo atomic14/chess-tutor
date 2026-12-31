@@ -504,11 +504,15 @@ server.registerTool(
         .max(160)
         .optional()
         .describe(
-          "The student's long-term plan in one sentence of at most 20 words. Stays beside the board until you change it. Only when an event says a plan is needed, the old one is done or no longer fits, or they ask for one",
+          "A long-term plan you suggest to the student, in one sentence of at most 20 words. Stays beside the board until you change it. Only when an event says a plan is needed, the old one is done or no longer fits, or they ask for one. The message must say what the plan is and why: they haven't seen it before",
         ),
+      studentsOwnPlan: z
+        .boolean()
+        .optional()
+        .describe("True only if the student told you this plan in their own words. Otherwise it's your suggestion"),
     }),
   },
-  async ({ message, arrows, highlights, lines, plan }) => {
+  async ({ message, arrows, highlights, lines, plan, studentsOwnPlan }) => {
     // Worked out before waiting for the inbox: they belong to the position the coach was looking at.
     const shown: { line: ShownLine; fromCurrent: boolean }[] = [];
     const problems: string[] = [];
@@ -531,7 +535,7 @@ server.registerTool(
     if (verdict.takenBack?.line) kept.push(verdict.takenBack.line);
     if (verdict.moved) game.say(message, undefined, undefined, kept);
     else game.say(message, arrows as Arrow[] | undefined, highlights as Highlight[] | undefined, kept);
-    if (plan?.trim()) game.setPlan(plan.trim());
+    if (plan?.trim()) game.setPlan(plan.trim(), studentsOwnPlan);
     prefetchSpeech(message);
     if (verdict.takenBack)
       return text(

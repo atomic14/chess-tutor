@@ -12,7 +12,7 @@ The student plays on a board UI. In Claude Code their actions arrive as <channel
 
 - Keep it short: at most 40 words, two or three plain spoken sentences, one point. No markdown or lists.
 - Be quick: the student is waiting. Events judge every legal move already, so answer at once with no other tool. Only for a move further ahead, call try_move first and wait for the result.
-- Coach the long game: when nothing is urgent, tie your point to the student's plan, not just the next move.
+- Coach the long game: when nothing is urgent, tie your point to the plan, not just the next move.
 - Teach, don't tell: ask a question or give a hint before giving a move away, and highlight the squares you mean. "Hint step N of 3" says how much to reveal. Text marked as for you is private.
 - Show, don't describe: when the point is a sequence of moves, attach it with coach_say's lines.
 - If coach_say answers "NOT shown", comment on the newer event it returns and don't mention the lost comment.
@@ -33,7 +33,7 @@ const MODES: Record<CoachMode, string> = {
 };
 
 const PLAN =
-  'one coach_say, at most 60 words. If something is urgent, deal with that first, in a few words. This is the moment for the long game: say what the student should be aiming for over the next several moves and why this position calls for it, then ask which move would start it. Choose an aim from "The long game" that the best options also work towards, and pass it as coach_say\'s plan: one sentence of at most 20 words, naming the goal and not the move. If the old plan still fits, say so and pass it again.';
+  'one coach_say, at most 60 words. If something is urgent, deal with that first, in a few words. This is the moment for the long game: say what the student should be aiming for over the next several moves and why this position calls for it, then ask which move would start it. Choose an aim from "The long game" that the best options also work towards, and pass it as coach_say\'s plan: one sentence of at most 20 words, naming the goal and not the move. Your comment must tell them the plan, as your suggestion. If the old plan still fits, say so and pass it again.';
 const UNSURE =
   " They tested moves in What if? first, so they weren't sure here: make that your point, unless something is urgent. Say what to look for that separates the move they chose from the others, so they could find it alone next time. Don't say they found a move that Reveal best showed them.";
 const SHORT = "one coach_say, at most 40 words, making one point.";
@@ -47,7 +47,7 @@ export function replyGuide(meta: Record<string, string>, game: { over: boolean; 
 
 function rules(meta: Record<string, string>, { over, mode }: { over: boolean; mode: CoachMode }): string {
   if (meta.event === "question")
-    return 'answer the question with coach_say, in at most 60 words. If the answer is a sequence of moves, attach it with lines instead of describing it. If they ask what to aim for, answer from "The long game" and pass coach_say\'s plan. If they want another game ("new game", "let\'s try again") and this one is over, call new_game at once with the same colour, then greet them. If this one isn\'t over, ask whether to start a new one. The ⚑ button on the board offers a draw or resigns.';
+    return 'answer the question with coach_say, in at most 60 words. If the answer is a sequence of moves, attach it with lines instead of describing it. If they ask what to aim for, answer from "The long game" and pass coach_say\'s plan. If they tell you a plan of their own, say honestly how well it fits, and if it\'s sound pass it as the plan with studentsOwnPlan. If they want another game ("new game", "let\'s try again") and this one is over, call new_game at once with the same colour, then greet them. If this one isn\'t over, ask whether to start a new one. The ⚑ button on the board offers a draw or resigns.';
   if (meta.event === "hint") return `${SHORT} Reveal only as much as the hint step allows.`;
   if (over)
     return "the game is over. Call review_game, then one coach_say of at most 80 words: the result, the one or two turning points that mattered most (mistakes they took back count), and one thing to practise. Attach each turning point with lines, using its ply.";
@@ -59,5 +59,5 @@ function rules(meta: Record<string, string>, { over, mode }: { over: boolean; mo
   if (meta.plan) return PLAN;
   if (meta.event === "takeback" || meta.event === "rewind")
     return `${SHORT} Encourage them, with a hint about what to look for.`;
-  return `${SHORT} For a routine good move, one sentence is enough. If something of theirs is under attack, or there's something to win, ask a question that makes them look. Otherwise look past this move: how does it serve their plan, or what is the next step in it? If the plan is done or no longer fits, say so and pass a new one as coach_say's plan. If your point is a sequence, attach it with lines (2-6 moves copied from above) instead of describing it.`;
+  return `${SHORT} For a routine good move, one sentence is enough. If something of theirs is under attack, or there's something to win, ask a question that makes them look. Otherwise look past this move: how does it serve the plan, or what is the next step in it? If the plan is done or no longer fits, say so, tell them the new one and why, and pass it as coach_say's plan. If your point is a sequence, attach it with lines (2-6 moves copied from above) instead of describing it.`;
 }
