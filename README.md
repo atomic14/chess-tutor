@@ -10,6 +10,7 @@ Chess Tutor is a local [MCP](https://modelcontextprotocol.io) server. It keeps t
 
 - **A coach that's watching.** Make a move on the board and Claude sees it straight away, with Stockfish's review attached. It can coach you step by step (your move, then your opponent's), comment once per turn after your opponent replies, just name the best move after yours, speak up only for mistakes, or stay quiet until you ask.
 - **Stops you after a mistake.** Make an inaccuracy or a blunder and your opponent waits, so the coach can explain what's wrong before it's punished. Then take the move back and find a better one, or carry on. If you take it back before the coach has finished, you still get the explanation, with a line showing why the move didn't work.
+- **Quick warnings when you play fast.** The board itself stops a move that would throw a win away by stalemate, and tells you when there's a checkmate in one to find, without waiting for the coach.
 - **A plan for the long game.** Once the opening settles, the coach gives you something to aim for over the next several moves, such as taking an open file or trading down to a won endgame. It stays beside the board, the coach's comments build on it, and it's updated when the position changes.
 - **See what would happen.** The coach can attach lines to its comments: press the button and the moves play out on the board, without touching your game. After a mistake you can watch what it allows, or reveal a better move.
 - **What if?** Try moves from any position, for either side. Stockfish gives its best answer, and every move you try is listed with its verdict and outcome, so you can compare your options. Using it tells the coach you weren't sure, so its next comment explains how to choose, and the position goes in your profile. If you're stuck, the best move is revealed a step at a time.
@@ -91,6 +92,7 @@ Each move goes through `src/tutor.ts`. It reviews the student's move, picks the 
 | `src/analysis.ts`                 | Move grading, hanging pieces and threats (null-move search)                                                                                                                                                |
 | `src/strategy.ts`                 | The long game: king safety, development, pawn structure, open files and outposts, the plans that suit them, and what attacks and guards each piece                                                         |
 | `src/lines.ts`                    | Lines the student can play through, and the results of exploring                                                                                                                                           |
+| `src/warnings.ts`                 | Warnings the board gives at once: stalemate, and a checkmate to find                                                                                                                                       |
 | `src/coaching.ts`                 | What the coach is told: its instructions, kept under Claude Code's length limit, and the rules sent with each event                                                                                        |
 | `src/inbox.ts`                    | Keeps the coach on the latest position when the student moves quickly                                                                                                                                      |
 | `src/openings.ts`                 | Opening book indexed by position, so transpositions are recognised                                                                                                                                         |
@@ -108,10 +110,12 @@ npm run format      # fix formatting and safe lint issues
 npm test
 npm run tts:check   # downloads the voice model now and times a sample (add --play to hear it)
 npm run tts:latency # how soon each sentence of a message is ready
+npm run coach:check -- --games 2  # does the coach help? see below
 ```
 
 - **Linting and formatting** use [Biome](https://biomejs.dev).
 - **The pre-commit hook** (`.githooks/pre-commit`) runs Biome on staged files, the typecheck and the tests.
+- **Checking the coach:** `coach:check` has Claude, without any tools, play the student. It picks a move in each position with the coach's comment and without it, then compares how many were mistakes, and prints the comments that misled it. Give it `--games N`, or a JSON file with a list of FENs. It needs the `claude` command and counts towards your Claude usage, so it isn't part of `check`.
 - **GitHub Actions** runs the full check on every push and pull request.
 - **Install scripts are off** (`.npmrc`). `sharp`, an image library the speech package depends on but this project doesn't use, fails its install check on some macOS versions even though its prebuilt binary works.
 - **Stockfish** is looked for at `$STOCKFISH_PATH`, then `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/usr/games`.

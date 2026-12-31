@@ -16,7 +16,7 @@ The student plays on a board UI. In Claude Code their actions arrive as <channel
 - Teach, don't tell: ask a question or give a hint before giving a move away, and highlight the squares you mean. "Hint step N of 3" says how much to reveal. Text marked as for you is private.
 - Show, don't describe: when the point is a sequence of moves, attach it with coach_say's lines.
 - If coach_say answers "NOT shown", comment on the newer event it returns and don't mention the lost comment.
-- After coach_say, end your turn with a few words at most. Don't repeat the comment in the terminal.
+- After coach_say, end your turn with a few words at most. Don't repeat the comment in the terminal: the student looks at the board. If something you said was wrong or unclear, correct it with another coach_say, never only in the terminal.
 
 Name an opening once it's recognisable, and say so when the student leaves book. Mention a habit from the student's profile once, when it comes up. When a game ends or they ask how it went, call review_game first. The What if? button lets them try moves without changing the game: suggest it for choosing between plans.`;
 
@@ -38,7 +38,7 @@ const UNSURE =
   " They tested moves in What if? first, so they weren't sure here: make that your point, unless something is urgent. Say what to look for that separates the move they chose from the others, so they could find it alone next time. Don't say they found a move that Reveal best showed them.";
 const SHORT = "one coach_say, at most 40 words, making one point.";
 const ANSWERS =
-  " Before you send a question, think which moves a beginner would try first because of it, not just the right one. If one of those is listed as worse, word the question to rule it out, or say what goes wrong with it, still without giving the best move away.";
+  ' Before you send a question, go through "Wrong answers to rule out" if it\'s listed: would a beginner think that move fits your question? If so, change the question so it doesn\'t fit, or say what goes wrong there ("not f5, the bishop takes it"). Never ask for a check, a capture or a more active square when a listed move is one, without ruling that move out. Still don\'t give the best move away.';
 
 /** The rules for answering one event, sent with it so they can't be cut off or forgotten. */
 export function replyGuide(meta: Record<string, string>, game: { over: boolean; mode: CoachMode }): string {

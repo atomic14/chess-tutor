@@ -26,6 +26,16 @@ test("events on the student's turn carry checked options and failing captures", 
   assert.match(text, /clearly worse:\n- Qxf7\+ .*line: Qxf7\+ Kxf7/);
 });
 
+test("the coach is told which wrong answers its question could lead to", async () => {
+  // From a real game: Rh5 is best, and asking for a more dangerous square on the row led to Rf5+, losing the rook.
+  await tutor.newGame("w", "2bb4/1p3k2/3P4/pPN1R3/6P1/P4PKP/2r5/8 w - - 6 45");
+  const text = (await tutor.currentOptions()) ?? "";
+  const wrong = /Wrong answers to rule out .*: (.*)\.$/m.exec(text)?.[1] ?? "";
+  assert.match(wrong, /Rf5\+ \([^)]*a check[^)]*fails to Bxf5/);
+  assert.ok(wrong.split("; ").length <= 12);
+  assert.ok(!wrong.includes(`${/^1\. (\S+)/m.exec(text)![1]} (`), "the best move isn't a wrong answer");
+});
+
 test("in the opening book only the bad moves are listed, as the book moves are given elsewhere", async () => {
   // Ruy Lopez after 3...a6
   await tutor.newGame("w", "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4");

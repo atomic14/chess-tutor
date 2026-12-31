@@ -26,11 +26,11 @@
   /* ---- layout ---- */
   .app { display: grid; grid-template-columns: auto minmax(300px, 380px); gap: 22px; padding: 20px; align-items: start; justify-content: center; }
   @media (max-width: 900px) { .app { grid-template-columns: 1fr; justify-items: center; } .side { width: min(560px, 92vw); } }
-  /* Make room for the exploring banner on short windows, rather than scrolling. */
-  .app:has(#exploring:not(.hidden)) { --board: min(560px, calc(100vh - 270px), 92vw); }
+  /* Make room for a tall banner on short windows, rather than scrolling. */
+  .app:has(:is(#exploring, #held):not(.hidden)) { --board: min(560px, calc(100vh - 270px), 92vw); }
   .app:has(#exploring:not(.hidden)) #what-if { display: none; }
   .app:has(#over:not(.hidden)) { --board: min(560px, calc(100vh - 242px), 92vw); }
-  .app:has(#over:not(.hidden)) :is(#end-game, #new-game) { display: none; }
+  .app:has(:is(#over, #held):not(.hidden)) :is(#end-game, #new-game) { display: none; }
   .play { display: flex; flex-direction: column; gap: 10px; }
   .board-area { display: flex; gap: 10px; justify-content: flex-end; }
   .board-stack { display: flex; flex-direction: column; gap: 8px; width: var(--board); }
@@ -41,7 +41,7 @@
   .avatar svg { width: 26px; height: 26px; }
   .who { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
   .who .name { font-weight: 600; }
-  .who .sub { font-size: 12px; color: var(--muted); }
+  .who .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .captured { display: flex; align-items: center; min-height: 20px; margin-left: 4px; }
   .captured .cap { width: 19px; height: 19px; margin-right: -6px; }
   .captured .cap svg { width: 100%; height: 100%; }
@@ -262,6 +262,11 @@
         <button type="button" id="wait-better" data-tip="Gives the answer away: shows a better move and how it goes.">Reveal a better move</button>
         <button type="button" id="wait-takeback" data-tip="Take back your move and look for a better one.">↶ Take back</button>
         <button type="button" id="continue" class="primary" data-tip="Let your opponent reply <span class='t-muted'>(Space)</span>.">Continue ▶</button>
+      </div>
+      <div id="held" class="banner mistake hidden">
+        <span id="held-text" role="alert"></span>
+        <button type="button" id="held-play" data-tip="Play it and accept the draw.">Play it anyway</button>
+        <button type="button" id="held-cancel" class="primary" data-tip="Nothing has been played. Pick a different move.">Choose another move</button>
       </div>
       <div id="viewing" class="banner hidden">
         <span id="viewing-text"></span>

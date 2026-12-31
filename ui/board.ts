@@ -7,6 +7,7 @@ import { Chess, type Square } from "chess.js";
 import type { Arrow, GameSnapshot, Settings } from "../src/game.js";
 import { LEVELS } from "../src/levels.js";
 import type { Explored, LinePly, ShownLine } from "../src/lines.js";
+import { hasMateInOne, wastesWin } from "../src/warnings.js";
 
 // cburnett piece set (Colin M.L. Burnett; GPLv2+ / BSD / CC BY-SA 3.0), via lichess-org/lila.
 // Inlined into the bundle so the board works offline and in sandboxed MCP App hosts.
@@ -640,6 +641,7 @@ function render(opts: { preview?: Sq; animate?: Sq | null; thinking?: boolean } 
   renderBranch(s);
   renderWaiting(s, !!opts.thinking);
   renderGameOver(s);
+  renderHeld(s, !!opts.preview || !!opts.thinking);
   scheduleAutoContinue();
   renderSettings(s);
 }
@@ -726,6 +728,15 @@ function renderReview(s: GameSnapshot, pending: boolean) {
   el.dataset.tip = tip;
 }
 
+let mateChecked = { fen: "", mate: false };
+
+/** Is there a checkmate to find right now? Said at once, as the coach's comment can come too late. */
+function mateNow(s: GameSnapshot): boolean {
+  if (s.turn !== s.playerColor || s.settings.coachMode === "ask") return false;
+  if (mateChecked.fen !== s.fen) mateChecked = { fen: s.fen, mate: hasMateInOne(s.fen) };
+  return mateChecked.mate;
+}
+
 /** Status pill, opponent "thinking" pill, player names, captured pieces and material balance. */
 function renderPlayers(s: GameSnapshot, pieces: Pieces, thinking: boolean) {
   const you = s.playerColor,
@@ -746,8 +757,8 @@ function renderPlayers(s: GameSnapshot, pieces: Pieces, thinking: boolean) {
       ? "Opponent's move"
       : s.waiting
         ? "Opponent waiting"
-        : `<span class="dot"></span>${s.turn === you ? "Your move" : "Opponent's move"}${check ? " · check!" : ""}`;
-  status.dataset.tip = esc(s.status);
+        : `<span class="dot"></span>${mateNow(s) ? "Mate in one!" : `${s.turn === you ? "Your move" : "Opponent's move"}${check ? " · check!" : ""}`}`;
+  status.dataset.tip = mateNow(s) ? "One of your moves is checkmate. Look at every check." : esc(s.status);
 
   // Captured pieces: what's missing from each side compared with a full set.
   const FULL: Record<string, number> = { q: 1, r: 2, b: 2, n: 2, p: 8 };
@@ -1520,9 +1531,27 @@ async function takeBack() {
   }
 }
 
+/** A move that would be stalemate, not played until the student says they mean it. */
+let held: { fen: string; move: Sq } | null = null;
+
+function renderHeld(s: GameSnapshot, thinking: boolean) {
+  const show = held !== null && held.fen === s.fen && !s.gameOver && !isBrowsing() && !thinking;
+  $("held").classList.toggle("hidden", !show);
+  if (show)
+    $("held-text").textContent =
+      `Stalemate! ${s.playerColor === "w" ? "Black" : "White"} would have no legal move: a draw.`;
+}
+
 /** Player move: show it at once, pause as if the opponent were thinking, then slide in the reply. */
-async function playMove(move: Sq) {
+async function playMove(move: Sq, { sure = false } = {}) {
   if (busy || !state) return;
+  held = null;
+  if (!sure && wastesWin(state.fen, move, state.eval)) {
+    held = { fen: state.fen, move };
+    selected = null;
+    render();
+    return;
+  }
   busy = true;
   selected = null;
   viewPly = null;
@@ -1741,6 +1770,11 @@ async function main() {
     void act(() => backend.rewind(ply), { quiet: true });
   };
   $("continue").onclick = () => void continueGame();
+  $("held-play").onclick = () => held && void playMove(held.move, { sure: true });
+  $("held-cancel").onclick = () => {
+    held = null;
+    render();
+  };
   $("skip-speech").onclick = () => skipSpeech();
   $("wait-takeback").onclick = () => void takeBack();
   document.addEventListener("keydown", (e) => {

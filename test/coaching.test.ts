@@ -19,6 +19,7 @@ after(() => client.close());
 test("the instructions and tool descriptions fit what Claude Code passes on", async () => {
   const instructions = client.getInstructions() ?? "";
   assert.match(instructions, /at most 40 words/);
+  assert.match(instructions, /correct it with another coach_say, never only in the terminal/);
   assert.ok(instructions.length <= HOST_TEXT_LIMIT, `instructions are ${instructions.length} characters`);
   for (const t of (await client.listTools()).tools)
     assert.ok((t.description ?? "").length <= HOST_TEXT_LIMIT, `${t.name}: ${t.description?.length} characters`);
@@ -37,11 +38,7 @@ test("each event's rules fit the event", () => {
   assert.match(guide({ event: "move", plan: "needed" }), /at most 60 words.*coach_say's plan/);
   assert.match(guide({ event: "move", unsure: "yes" }), /weren't sure here/);
   assert.match(guide({ event: "new_game" }), /once per turn/);
-  assert.match(
-    guide({ event: "takeback" }),
-    /moves a beginner would try first/,
-    "a question mustn't lead into a mistake",
-  );
-  assert.doesNotMatch(guide({ event: "game_over" }, true), /would try first/);
+  assert.match(guide({ event: "takeback" }), /Wrong answers to rule out/, "a question mustn't lead into a mistake");
+  assert.doesNotMatch(guide({ event: "game_over" }, true), /Wrong answers/);
   assert.match(guide({ event: "question" }, true), /call new_game at once/);
 });

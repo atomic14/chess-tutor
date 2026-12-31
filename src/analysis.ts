@@ -42,6 +42,28 @@ export interface MoveReview {
   evalAfter: string;
 }
 
+/** Material for `color` minus material for the other side. */
+function balance(c: Chess, color: Color): number {
+  let n = 0;
+  for (const row of c.board())
+    for (const p of row) if (p && p.type !== "k") n += p.color === color ? VALUE[p.type] : -VALUE[p.type];
+  return n;
+}
+
+/** Points of material the mover is down once the captures after their move are over. */
+function materialLost(fen: string, uci: string, reply: string[]): number {
+  const c = new Chess(fen);
+  const mover = c.turn();
+  const start = balance(c, mover);
+  c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+  let quiet = 0;
+  for (const san of reply.slice(0, 8)) {
+    quiet = c.move(san).captured ? 0 : quiet + 1;
+    if (quiet === 2) break;
+  }
+  return start - balance(c, mover);
+}
+
 /** How a move ended the game, when it did: there's no position left to analyse. */
 export type Terminal = { fen: string; result: "checkmate" | "draw" };
 
@@ -86,6 +108,9 @@ export function reviewMove(
       rawLoss >= 500 ? "blunder" : rawLoss >= 300 ? "mistake" : rawLoss >= 200 ? "inaccuracy" : "good";
     classification = worse(classification, byCp);
   }
+  // Still winning easily, but a piece was simply given away: "good" would teach the wrong lesson.
+  if (classification === "good" && rawLoss >= 150 && reply && materialLost(before.fen, uci, reply.pv) >= 2)
+    classification = "inaccuracy";
   // Allowing a forced mate is always a blunder, unless every move did (then it's just losing).
   if (allowsMate !== null && !(best.score.mate !== null && best.score.mate < 0)) classification = "blunder";
   if (terminal === "checkmate" || uci === best.uci || rawLoss <= 5) classification = "best";

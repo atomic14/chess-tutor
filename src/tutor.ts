@@ -47,6 +47,8 @@ const OPTIONS = 5;
 const TEMPTING = { max: 3, depth: 12, minLoss: 150 };
 /** Every other legal move gets a quick look, so the coach never has to guess about one it mentions. */
 const SWEEP = { depth: 8, fine: 50, worse: 150 };
+/** Bad moves named as wrong answers the coach's question must not invite: how many, and how bad (win chance, or centipawns). */
+const WRONG_ANSWERS = { max: 6, maxPerPiece: 3, minChances: 8, minLoss: 100, minLossWhenWinning: 300, winning: 500 };
 const BAD = ["inaccuracy", "mistake", "blunder"];
 const PIECE_VALUE: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const SIDE = (c: Color) => (c === "w" ? "White" : "Black");
@@ -569,7 +571,7 @@ export class Tutor {
     const fen = g.fen;
     const bookMoves = g.book.continuations(fen).map((c) => c.san);
     if (bookMoves.length) {
-      const bad = (await this.sweep(fen, new Set(bookMoves))).filter((l) => l.startsWith("- Clearly worse"));
+      const bad = (await this.sweep(fen, new Set(bookMoves))).lines.filter((l) => l.startsWith("- Clearly worse"));
       return bad.length ? ["Moves outside the book, from a quick check:", ...bad].join("\n") : null;
     }
     const a = await this.analyse(fen, OPTIONS);
@@ -595,44 +597,57 @@ export class Tutor {
       .sort((x, y) => worth(y) - worth(x))
       .slice(0, TEMPTING.max);
     const traps: string[] = [];
+    const failing: Candidate[] = [];
     for (const m of tempting) {
       if (new Chess(m.after).isGameOver()) continue;
       const reply = (await this.engine.analyse(m.after, { depth: TEMPTING.depth })).lines[0];
       if (!reply || a.lines[0].score.cp + reply.score.cp < TEMPTING.minLoss) continue;
+      failing.push({ san: m.san, cp: -reply.score.cp, answer: reply.pv[0] });
       traps.push(`- ${describe([m.san, ...reply.pv], formatWhiteScore(reply.score, m.after))}`);
     }
     const covered = new Set([...listed, ...traps.map((t) => t.slice(2, t.indexOf(" (")))]);
-    const rest = await this.sweep(fen, covered);
+    const { lines: rest, moves: others } = await this.sweep(fen, covered);
+    const wrong = wrongAnswers(fen, a.lines[0], [
+      ...a.lines.slice(1).map((l) => ({ san: l.san, cp: l.score.cp, answer: l.pv[1] })),
+      ...failing,
+      ...others,
+    ]);
     return [
       "Options for the student now, already checked with Stockfish (for you: don't read them out or give the best move away; no need to check these again):",
       ...out,
       ...(traps.length ? ["Tempting captures and checks that are clearly worse:", ...traps] : []),
       ...rest,
+      ...(wrong.length
+        ? [`Wrong answers to rule out (moves a question here could lead to): ${wrong.join("; ")}.`]
+        : []),
     ].join("\n");
   }
 
   /** A quick verdict on each legal move not already covered, with the answer that punishes the bad ones. */
-  private async sweep(fen: string, covered: Set<string>): Promise<string[]> {
+  private async sweep(fen: string, covered: Set<string>): Promise<{ lines: string[]; moves: Candidate[] }> {
     const count = new Chess(fen).moves().length;
-    if (!this.engine || count <= covered.size) return [];
+    if (!this.engine || count <= covered.size) return { lines: [], moves: [] };
     const a = await this.engine.analyse(fen, { depth: SWEEP.depth, multiPv: count });
     const top = a.lines[0].score.cp;
     const fine: string[] = [];
     const worse: string[] = [];
     const bad: string[] = [];
+    const moves: Candidate[] = [];
     for (const l of a.lines) {
       if (covered.has(l.san)) continue;
+      moves.push({ san: l.san, cp: l.score.cp, answer: l.pv[1] });
       const loss = top - l.score.cp;
       if (loss < SWEEP.fine) fine.push(l.san);
       else if (loss < SWEEP.worse) worse.push(l.san);
       else bad.push(`${l.san} (${formatWhiteScore(l.score, fen)}${l.pv[1] ? `, answer ${l.pv[1]}` : ""})`);
     }
-    return [
+    const lines = [
       "Every other legal move, from a quicker check:",
       ...(fine.length ? [`- Fine: ${fine.join(", ")}`] : []),
       ...(worse.length ? [`- A little worse: ${worse.join(", ")}`] : []),
       ...(bad.length ? [`- Clearly worse: ${bad.join(", ")}`] : []),
     ];
+    return { lines, moves };
   }
 
   /** Ask the coach for a long-term plan if the student needs one, on a calm turn if there is one soon. */
@@ -881,6 +896,70 @@ const PIECE_NAME: Record<string, string> = {
   q: "queen",
   k: "king",
 };
+
+interface Candidate {
+  san: string;
+  /** For the side to move. */
+  cp: number;
+  answer?: string;
+}
+
+/** What a move newly does from its square: own pieces it guards, enemy pieces it attacks. */
+function newContacts(m: Move): { guards: Set<Square>; attacks: Set<Square> } {
+  const before = new Chess(m.before);
+  const after = new Chess(m.after);
+  const guards = new Set<Square>();
+  const attacks = new Set<Square>();
+  for (const row of after.board())
+    for (const p of row) {
+      if (!p || p.square === m.to || (p.type === "k" && p.color === m.color)) continue;
+      if (!after.attackers(p.square, m.color).includes(m.to)) continue;
+      if (before.attackers(p.square, m.color).includes(m.from)) continue;
+      (p.color === m.color ? guards : attacks).add(p.square);
+    }
+  return { guards, attacks };
+}
+
+/**
+ * The bad moves a student is most likely to answer the coach's question with, because they share
+ * something with the best move or look active. In the games reviewed, nearly every mistake was one of these.
+ */
+function wrongAnswers(fen: string, top: { san: string; score: { cp: number } }, others: Candidate[]): string[] {
+  const legal = new Map(new Chess(fen).moves({ verbose: true }).map((m) => [m.san, m]));
+  const best = legal.get(top.san);
+  if (!best) return [];
+  const bestDoes = newContacts(best);
+  const attacked = new Set(
+    loosePieces(fen)
+      .filter((p) => p.color === best.color)
+      .map((p) => p.square),
+  );
+  const { max, maxPerPiece, minChances, minLoss, minLossWhenWinning, winning } = WRONG_ANSWERS;
+  return others
+    .flatMap((o) => {
+      const m = legal.get(o.san);
+      const loss = top.score.cp - o.cp;
+      const chances = winPct(top.score.cp) - winPct(o.cp);
+      if (!m || (chances < minChances && loss < (o.cp >= winning ? minLossWhenWinning : minLoss))) return [];
+      const does = newContacts(m);
+      const why: [number, string][] = [];
+      if (m.from === best.from) why.push([3, "the right piece, wrong square"]);
+      else if (m.to === best.to) why.push([3, "the right square, wrong piece"]);
+      else if (m.piece === best.piece) why.push([2, `another ${PIECE_NAME[m.piece]} move`]);
+      if ([...does.guards].some((s) => bestDoes.guards.has(s))) why.push([2, "guards the same piece"]);
+      if (attacked.has(m.from)) why.push([2, "moves a piece that's under attack"]);
+      if (m.captured) why.push([2, "a capture"]);
+      if (/[+#]/.test(m.san)) why.push([2, "a check"]);
+      if (does.attacks.size) why.push([1, "attacks something"]);
+      const score = why.reduce((n, [w]) => n + w, 0);
+      const text = `${o.san} (${why.map(([, t]) => t).join(", ")}${o.answer ? `; fails to ${o.answer}` : ""})`;
+      return score ? [{ score, loss, text, from: m.from }] : [];
+    })
+    .sort((x, y) => y.score - x.score || x.loss - y.loss)
+    .filter((w, i, all) => all.slice(0, i).filter((x) => x.from === w.from).length < maxPerPiece)
+    .slice(0, max)
+    .map((w) => w.text);
+}
 
 /** What to look for, without naming the piece or the move. */
 function clueText(e: MoveEffect, mate: number | null, loose: LoosePiece[]): string {

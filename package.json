@@ -14,6 +14,7 @@
     "start": "tsx src/server.ts",
     "tts:check": "tsx scripts/tts-check.ts",
     "tts:latency": "tsx scripts/tts-latency.ts",
+    "coach:check": "tsx scripts/coach-check.ts",
     "lint": "biome check .",
     "format": "biome check --write .",
     "check": "npm run lint && npm run typecheck && npm test && npm run build",
