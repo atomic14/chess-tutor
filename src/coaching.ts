@@ -37,15 +37,17 @@ const PLAN =
 const UNSURE =
   " They tested moves in What if? first, so they weren't sure here: make that your point, unless something is urgent. Say what to look for that separates the move they chose from the others, so they could find it alone next time. Don't say they found a move that Reveal best showed them.";
 const SHORT = "one coach_say, at most 40 words, making one point.";
+const ANSWERS =
+  " Before you send a question, think which moves a beginner would try first because of it, not just the right one. If one of those is listed as worse, word the question to rule it out, or say what goes wrong with it, still without giving the best move away.";
 
 /** The rules for answering one event, sent with it so they can't be cut off or forgotten. */
 export function replyGuide(meta: Record<string, string>, game: { over: boolean; mode: CoachMode }): string {
-  return `How to reply: ${rules(meta, game)}${meta.unsure && !game.over ? UNSURE : ""}`;
+  return `How to reply: ${rules(meta, game)}${meta.unsure && !game.over ? UNSURE : ""}${game.over || meta.event === "new_game" ? "" : ANSWERS}`;
 }
 
 function rules(meta: Record<string, string>, { over, mode }: { over: boolean; mode: CoachMode }): string {
   if (meta.event === "question")
-    return 'answer the question with coach_say, in at most 60 words. If the answer is a sequence of moves, attach it with lines instead of describing it. If they ask what to aim for, answer from "The long game" and pass coach_say\'s plan.';
+    return 'answer the question with coach_say, in at most 60 words. If the answer is a sequence of moves, attach it with lines instead of describing it. If they ask what to aim for, answer from "The long game" and pass coach_say\'s plan. If they want another game ("new game", "let\'s try again") and this one is over, call new_game at once with the same colour, then greet them. If this one isn\'t over, ask whether to start a new one. The ⚑ button on the board offers a draw or resigns.';
   if (meta.event === "hint") return `${SHORT} Reveal only as much as the hint step allows.`;
   if (over)
     return "the game is over. Call review_game, then one coach_say of at most 80 words: the result, the one or two turning points that mattered most (mistakes they took back count), and one thing to practise. Attach each turning point with lines, using its ply.";

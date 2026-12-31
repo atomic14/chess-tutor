@@ -12,7 +12,7 @@ Chess Tutor is a local [MCP](https://modelcontextprotocol.io) server. It keeps t
 - **Stops you after a mistake.** Make an inaccuracy or a blunder and your opponent waits, so the coach can explain what's wrong before it's punished. Then take the move back and find a better one, or carry on. If you take it back before the coach has finished, you still get the explanation, with a line showing why the move didn't work.
 - **A plan for the long game.** Once the opening settles, the coach gives you something to aim for over the next several moves, such as taking an open file or trading down to a won endgame. It stays beside the board, the coach's comments build on it, and it's updated when the position changes.
 - **See what would happen.** The coach can attach lines to its comments: press the button and the moves play out on the board, without touching your game. After a mistake you can watch what it allows, or reveal a better move.
-- **What if?** Try moves from any position, for either side. Stockfish gives its best answer, and every move you try is listed with its verdict and outcome, so you can compare your options. Using it tells the coach you weren't sure, so its next comment explains how to choose, and the position goes in your profile.
+- **What if?** Try moves from any position, for either side. Stockfish gives its best answer, and every move you try is listed with its verdict and outcome, so you can compare your options. Using it tells the coach you weren't sure, so its next comment explains how to choose, and the position goes in your profile. If you're stuck, the best move is revealed a step at a time.
 - **Hints that build up.** Press **Hint** for a nudge. Ask again, or miss it again, and the hint gets more specific until the coach shows you the answer.
 - **Move review.** Every move you make is graded _book / best / good / inaccuracy / mistake / blunder_ using Lichess-style win-chance loss. The grade comes with the engine's best move and how much your move cost.
 - **Hints when you hover.** Hover over a piece to see what attacks it (red) and what defends it (green), with a warning if it's hanging. Hover over anything else for a plain-English explanation: move grades, the evaluation bar, opening codes and every button.
@@ -60,6 +60,9 @@ The project's `.mcp.json` registers the server automatically when you start Clau
 | Explore without playing                                    | **What if?**, then move pieces. **Try another move** to compare, **Back to game** (or Esc) to return         |
 | Take over a line you're watching                           | Move any piece: it becomes a What if? from there                                                             |
 | Get a hint                                                 | **Hint**, as often as you need                                                                               |
+| Find the best move with some help                          | **What if?**, then **Give me a clue**: what to look for, then which piece, then the move itself              |
+| Offer a draw or resign                                     | **⚑** next to **New game**. Your opponent turns a draw down early on, or when it stands better               |
+| Play again                                                 | **Play again** when the game ends, or ask your coach for a new game                                          |
 | Mute or replay the coach                                   | 🔊 in the Coach panel mutes the voice; ▶ on a message replays it                                             |
 | Change strength, coaching, voice, speed, sounds or colours | ⚙ next to **New game**                                                                                       |
 

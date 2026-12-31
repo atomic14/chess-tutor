@@ -26,9 +26,67 @@ test("events on the student's turn carry checked options and failing captures", 
   assert.match(text, /clearly worse:\n- Qxf7\+ .*line: Qxf7\+ Kxf7/);
 });
 
-test("no options in the opening book, where the book moves are given", async () => {
+test("in the opening book only the bad moves are listed, as the book moves are given elsewhere", async () => {
+  // Ruy Lopez after 3...a6
+  await tutor.newGame("w", "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4");
+  const text = (await tutor.currentOptions()) ?? "";
+  assert.match(text, /^Moves outside the book, from a quick check:\n- Clearly worse: /);
+  assert.doesNotMatch(text, /Ba4/);
+  assert.match(text, /Bxa6 \(/);
+});
+
+test("clues give the best move away a step at a time, and a move found from one isn't a revealed one", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  const what = await tutor.clue(BLUNDER_FEN, 1);
+  const which = await tutor.clue(BLUNDER_FEN, 2);
+  assert.equal(what.square, null);
+  assert.doesNotMatch(what.text, /knight|bishop|rook|queen|pawn|[a-h][1-8]/, "no piece or square in the first clue");
+  assert.ok(which.square && which.text.includes(which.square));
+  assert.match(tutor.triesSoFar() ?? "", /asked for clues, up to which piece to move/);
+  const shown = await tutor.explore(BLUNDER_FEN);
+  assert.equal(shown.plies[0].from, which.square, "Reveal best shows the move the clues were about");
+  await tutor.newGame("w", BLUNDER_FEN);
+  await tutor.clue(BLUNDER_FEN, 1);
+  const { from, to } = shown.plies[0];
+  const ev = await tutor.playerMove(from, to);
+  assert.match(ev.text, /used What if\? and asked for a clue about what to look for\./);
+  assert.equal(tutor.profile.recent(1).unsure[0].revealed, false);
+  assert.match((await tutor.clue("k7/8/1K6/8/8/8/8/2Q5 w - - 0 1", 1)).text, /forced checkmate/);
+});
+
+test("a draw is agreed in a level game that has been played out, and declined otherwise", async () => {
   await tutor.newGame("w");
-  assert.equal(await tutor.currentOptions(), null);
+  assert.equal(await tutor.offerDraw(), null, "too early");
+  assert.equal(tutor.game.isGameOver, false);
+  await tutor.newGame("w", "4k3/8/8/8/8/8/r7/4K3 w - - 0 50");
+  assert.equal(await tutor.offerDraw(), null, "the opponent is winning");
+  await tutor.newGame("w", "8/8/3bk3/p1p1p1p1/P1P1P1P1/3BK3/8/8 w - - 0 50");
+  const ev = await tutor.offerDraw();
+  assert.equal(ev?.meta.event, "game_over");
+  assert.ok(ev?.notify);
+  const s = tutor.game.snapshot();
+  assert.deepEqual([s.gameOver, s.result, s.status], [true, "½-½", "Draw agreed."]);
+  assert.deepEqual(s.legalMoves, {});
+  assert.equal(tutor.profile.recent(1).games[0].result, "drawn");
+  await assert.rejects(tutor.playerMove("e3", "e2"), /game is over/);
+  await assert.rejects(tutor.resign(), /already over/);
+});
+
+test("resigning loses the game, and a new game or taking back carries on", async () => {
+  await tutor.newGame("w", BLUNDER_FEN);
+  await tutor.playerMove("f3", "f7"); // the opponent is waiting
+  await tutor.resign();
+  let s = tutor.game.snapshot();
+  assert.deepEqual([s.gameOver, s.result, s.waiting], [true, "0-1", null]);
+  assert.match(s.status, /You resigned\. Black wins\./);
+  assert.equal(tutor.profile.recent(1).games[0].result, "lost");
+  assert.match(tutor.reviewGame(), /resigned/);
+  await tutor.takeback();
+  assert.equal(tutor.game.isPlayersTurn, true);
+  await tutor.resign();
+  await tutor.newGame("b");
+  s = tutor.game.snapshot();
+  assert.deepEqual([s.gameOver, s.result], [false, null]);
 });
 
 test("after a mistake the board can show what it allows and a better move", async () => {

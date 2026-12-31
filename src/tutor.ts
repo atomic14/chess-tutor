@@ -1,6 +1,6 @@
 // Orchestrates a move: review the student's move, choose the engine's reply,
 // gather position facts, and decide whether the coach (Claude) should be told.
-import { Chess, type Color, type Move } from "chess.js";
+import { Chess, type Color, type Move, type Square } from "chess.js";
 import {
   describeLoose,
   describeLoss,
@@ -28,7 +28,7 @@ import { buildLine, type Explored, type ShownLine, trimToQuiet } from "./lines.j
 import type { OpeningBook } from "./openings.js";
 import { Profile } from "./profile.js";
 import { readStrategy } from "./strategy.js";
-import { describeEffect, describePins, findPins, lineTactics, moveEffect } from "./tactics.js";
+import { describeEffect, describePins, findPins, lineTactics, type MoveEffect, moveEffect } from "./tactics.js";
 
 export interface CoachEvent {
   /** Text for Claude. */
@@ -51,11 +51,17 @@ const BAD = ["inaccuracy", "mistake", "blunder"];
 const PIECE_VALUE: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const SIDE = (c: Color) => (c === "w" ? "White" : "Black");
 
+/** A draw is only agreed once there has been a real game, and never by an opponent that stands better (centipawns). */
+const DRAW = { fromMove: 15, maxEdge: 50 };
+
 /** What the student tried in What if?, and whether they were shown the answer. */
 function describeTries(u: Unsure): string {
   const tried = u.tried.map((t) => `${t.san} (${t.quality}${BAD.includes(t.quality) ? `: ${t.verdict}` : ""})`);
   return [
     ...(tried.length ? [`tried ${tried.join(", ")}`] : []),
+    ...(u.clues && !u.revealed
+      ? [`asked for ${u.clues === 1 ? "a clue about what to look for" : "clues, up to which piece to move"}`]
+      : []),
     ...(u.revealed ? [`pressed Reveal best, which showed ${u.revealed}`] : []),
   ].join(" and ");
 }
@@ -75,6 +81,8 @@ export class Tutor {
   readonly game: Game;
   private analysisCache: Analysis | null = null;
   readonly profile = new Profile();
+  /** The best move a clue was about, by position, so that Reveal best shows the same one. */
+  private clueMoves = new Map<string, string>();
   private lock: Promise<unknown> = Promise.resolve();
 
   private constructor(
@@ -115,10 +123,10 @@ export class Tutor {
 
   private async refreshEval() {
     if (this.game.isGameOver) {
-      const c = new Chess(this.game.fen);
-      this.game.evalText = c.isCheckmate() ? (c.turn() === "w" ? "0-1" : "1-0") : "½-½";
-      const won = c.isCheckmate() && c.turn() !== this.game.playerColor;
-      this.profile.finishGame(this.game.gameId, c.isCheckmate() ? (won ? "won" : "lost") : "drawn");
+      const result = this.game.result;
+      this.game.evalText = result;
+      const won = result === (this.game.playerColor === "w" ? "1-0" : "0-1");
+      this.profile.finishGame(this.game.gameId, result === "½-½" ? "drawn" : won ? "won" : "lost");
       return;
     }
     const a = await this.analyse();
@@ -376,6 +384,47 @@ export class Tutor {
     });
   }
 
+  /**
+   * The student offers a draw. Null if the opponent declines and the game goes on: it's early,
+   * or the opponent stands better.
+   */
+  offerDraw(): Promise<CoachEvent | null> {
+    return this.exclusive(async () => {
+      const g = this.game;
+      if (!g.isPlayersTurn) throw new Error("You can offer a draw on your own turn.");
+      if (Number(g.fen.split(" ")[5]) < DRAW.fromMove) return null;
+      const a = await this.analyse();
+      if (a?.lines[0] && a.lines[0].score.cp < -DRAW.maxEdge) return null;
+      return this.endEarly("agreed", "The student offered a draw and the opponent accepted.");
+    });
+  }
+
+  resign(): Promise<CoachEvent> {
+    return this.exclusive(() => this.endEarly("resigned", "The student resigned."));
+  }
+
+  private async endEarly(how: "agreed" | "resigned", what: string): Promise<CoachEvent> {
+    const g = this.game;
+    const before = g.evalText;
+    g.end(how);
+    await this.refreshEval();
+    g.bump();
+    return {
+      text: [
+        what,
+        ...(before
+          ? [
+              `Evaluation when they stopped (White's view): ${before}. If the position was better for them than they seem to have thought, say so kindly.`,
+            ]
+          : []),
+        "",
+        g.describe(),
+      ].join("\n"),
+      meta: { event: "game_over" },
+      notify: g.settings.coachMode !== "ask",
+    };
+  }
+
   updateSettings(s: Partial<Settings>) {
     this.game.updateSettings(s);
   }
@@ -448,6 +497,28 @@ export class Tutor {
   }
 
   /**
+   * A clue about the best move, for someone exploring: first what to look for, then which piece.
+   * The move itself comes from `explore`, so finding it from a clue is still their own work.
+   */
+  async clue(startFen: string, step: 1 | 2): Promise<{ text: string; square: Square | null }> {
+    if (!this.engine) throw new Error("Exploring needs Stockfish.");
+    const c = new Chess(startFen);
+    const fen = c.fen();
+    if (c.isGameOver()) throw new Error("The game is over in this position.");
+    const best = (await this.bestLine(fen)).lines[0];
+    this.clueMoves.set(fen, best.san);
+    if (this.game.decisionFen === fen) this.game.noteClue(fen, step);
+    const e = moveEffect(fen, best.san);
+    if (step === 2) return { text: `Look at your ${PIECE_NAME[e.piece]} on ${e.from}`, square: e.from };
+    return { text: clueText(e, best.score.mate, loosePieces(fen)), square: null };
+  }
+
+  private async bestLine(fen: string): Promise<Analysis> {
+    const cached = this.analysisCache;
+    return cached?.fen === fen ? cached : await this.engine!.analyse(fen, { depth: EVAL_DEPTH });
+  }
+
+  /**
    * Exploring, away from the real game: the student tries a move (or asks for the best one) in any
    * position, and the opponent gives its best answer rather than one at the playing level.
    */
@@ -456,11 +527,12 @@ export class Tutor {
     const c = new Chess(startFen);
     const fen = c.fen();
     if (c.isGameOver()) throw new Error("The game is over in this position.");
-    const cached = this.analysisCache;
-    const before = cached?.fen === fen ? cached : await this.engine.analyse(fen, { depth: EVAL_DEPTH });
+    const before = await this.bestLine(fen);
     let m: Move;
     try {
-      m = c.move(move ? { ...move, promotion: move.promotion ?? "q" } : before.lines[0].san);
+      m = c.move(
+        move ? { ...move, promotion: move.promotion ?? "q" } : (this.clueMoves.get(fen) ?? before.lines[0].san),
+      );
     } catch {
       throw new Error("That move isn't legal.");
     }
@@ -489,12 +561,17 @@ export class Tutor {
   /**
    * On the student's turn: the best moves and how each plays out, plus captures and checks that
    * look tempting but fail. Sent with the event, so the coach doesn't have to ask for each one.
-   * Null in the opening book, where the book moves are listed instead.
+   * In the opening book the book moves are listed elsewhere, so only the bad moves are given.
    */
   private async options(): Promise<string | null> {
     const g = this.game;
-    if (!this.engine || !g.isPlayersTurn || g.book.continuations(g.fen).length) return null;
+    if (!this.engine || !g.isPlayersTurn) return null;
     const fen = g.fen;
+    const bookMoves = g.book.continuations(fen).map((c) => c.san);
+    if (bookMoves.length) {
+      const bad = (await this.sweep(fen, new Set(bookMoves))).filter((l) => l.startsWith("- Clearly worse"));
+      return bad.length ? ["Moves outside the book, from a quick check:", ...bad].join("\n") : null;
+    }
     const a = await this.analyse(fen, OPTIONS);
     if (!a?.lines[0]) return null;
     const describe = (pv: string[], evalText: string) => {
@@ -794,6 +871,31 @@ export class Tutor {
         waiting !== null || mode === "turn" || (mode === "best" && g.isGameOver) || (mode === "mistakes" && important),
     };
   }
+}
+
+const PIECE_NAME: Record<string, string> = {
+  p: "pawn",
+  n: "knight",
+  b: "bishop",
+  r: "rook",
+  q: "queen",
+  k: "king",
+};
+
+/** What to look for, without naming the piece or the move. */
+function clueText(e: MoveEffect, mate: number | null, loose: LoosePiece[]): string {
+  if (mate !== null && mate > 0) return `There's a forced checkmate here${e.check ? ". Start with your checks" : ""}`;
+  if (e.check && e.captured) return "Look at your checks and captures: one move is both";
+  if (e.check) return "Look at your checks: one of them is strong here";
+  if (e.captured) return "Look at what you can capture, and what happens after each one";
+  if (loose.some((p) => p.color === e.color && p.square === e.from))
+    return "Something of yours is in danger. Find it a better square";
+  if (/^O-O/.test(e.san)) return "Think about your king's safety";
+  if (e.promotion) return "Look at how far your pawns have come";
+  if (e.fork) return "One move makes two threats at once";
+  if (e.attacks.length || e.discovered.length) return "You can attack something of your opponent's";
+  if (loose.some((p) => p.color === e.color)) return "Something of yours is in danger. Find a move that deals with it";
+  return "It's a quiet move, not a check or a capture. What could be doing a better job?";
 }
 
 /** Without Stockfish: a weak one-ply move (prefers free captures and mates). */

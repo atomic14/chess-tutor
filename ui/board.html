@@ -29,6 +29,8 @@
   /* Make room for the exploring banner on short windows, rather than scrolling. */
   .app:has(#exploring:not(.hidden)) { --board: min(560px, calc(100vh - 270px), 92vw); }
   .app:has(#exploring:not(.hidden)) #what-if { display: none; }
+  .app:has(#over:not(.hidden)) { --board: min(560px, calc(100vh - 242px), 92vw); }
+  .app:has(#over:not(.hidden)) :is(#end-game, #new-game) { display: none; }
   .play { display: flex; flex-direction: column; gap: 10px; }
   .board-area { display: flex; gap: 10px; justify-content: flex-end; }
   .board-stack { display: flex; flex-direction: column; gap: 8px; width: var(--board); }
@@ -97,7 +99,7 @@
   #evalbar.black-ahead .label { color: #ddd; }
 
   /* ---- toolbar ---- */
-  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; width: var(--board); align-self: flex-end; }
+  .toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; width: var(--board); align-self: flex-end; }
   .group { display: flex; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
   .group button { border: none; border-radius: 0; background: transparent; }
   .group button + button { border-left: 1px solid var(--border); }
@@ -106,9 +108,9 @@
   button:disabled { opacity: .35; cursor: default; }
   button.primary { background: var(--accent); color: #1b1608; border-color: var(--accent); font-weight: 600; }
   button.primary:hover:not(:disabled) { background: #f0c063; }
-  .nav button { padding: 7px 11px; font-size: 13px; }
+  .nav button { padding: 7px 9px; font-size: 13px; }
   .spacer { flex: 1; }
-  .icon-btn { padding: 7px 10px; }
+  .icon-btn { padding: 7px 8px; }
   .banner { display: flex; gap: 8px; align-items: center; width: 100%; background: var(--accent-soft); border: 1px solid rgba(227,176,75,.4); border-radius: 8px; padding: 6px 8px 6px 12px; font-size: 13px; }
   .banner > span { flex: 1; color: var(--accent); }
   .banner button { padding: 5px 10px; font-size: 12.5px; }
@@ -119,6 +121,7 @@
   .banner.explore { background: var(--explore-soft); border-color: rgba(106,169,240,.45); }
   .banner.explore > span { color: var(--explore); }
   .banner.explore > span, #waiting > span { flex-basis: 100%; }
+  .sq.clue::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 4px var(--explore); pointer-events: none; }
   .line-btn { display: block; margin-top: 7px; padding: 5px 11px; font-size: 12.5px; border-color: rgba(106,169,240,.45); color: var(--explore); background: var(--explore-soft); text-align: left; }
   .line-btn.active { border-color: var(--explore); font-weight: 600; }
   #options { display: flex; flex-direction: column; gap: 6px; }
@@ -269,8 +272,13 @@
         <span id="exploring-text" aria-live="polite"></span>
         <button type="button" id="line-play">⏸ Pause</button>
         <button type="button" id="explore-again" data-tip="Go back to where you started exploring and try a different move.">Try another move</button>
-        <button type="button" id="explore-best" data-tip="Gives the answer away: plays the engine's choice for you here.">Reveal best</button>
+        <button type="button" id="explore-best" >Give me a clue</button>
         <button type="button" id="explore-exit" class="primary" data-tip="Leave this and return to the real game, exactly as you left it <span class='t-muted'>(Esc)</span>.">Back to game</button>
+      </div>
+      <div id="over" class="banner hidden">
+        <span id="over-text" aria-live="polite"></span>
+        <button type="button" id="play-other" data-tip="Start a new game with the other pieces."></button>
+        <button type="button" id="play-again" class="primary" data-tip="Start a new game with the same pieces.">Play again</button>
       </div>
       <div class="group nav">
         <button type="button" id="nav-start" data-tip="Go to the start of the game <span class='t-muted'>(Home)</span>">⏮</button>
@@ -281,6 +289,13 @@
       <button type="button" id="takeback" data-tip="Take back your last move (and your opponent's reply) and try something else.">↶ Take back</button>
       <button type="button" id="what-if" data-tip="Try moves out without playing them. Your opponent gives its best answer, and you can compare the options you've tried. The real game doesn't change. Your coach sees which moves you weren't sure about, and helps with those.">What if?</button>
       <div class="spacer"></div>
+      <div class="menu-wrap">
+        <button type="button" id="end-game" class="icon-btn" aria-label="End the game" data-tip="End the game: offer a draw or resign.">⚑</button>
+        <div id="end-menu" class="popover menu hidden">
+          <button type="button" id="offer-draw"><span>Offer a draw<br><span class="t-muted">Your opponent may turn it down</span></span></button>
+          <button type="button" id="resign"><span>Resign<br><span class="t-muted">Your opponent wins</span></span></button>
+        </div>
+      </div>
       <div class="menu-wrap">
         <button type="button" id="new-game" data-tip="Start a new game as White or Black.">New game</button>
         <div id="new-menu" class="popover menu hidden">

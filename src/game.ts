@@ -109,6 +109,8 @@ export interface Unsure {
   tried: { san: string; quality: MoveClass; verdict: string }[];
   /** They pressed "Reveal best", so finding that move wasn't their own work. */
   revealed: string | null;
+  /** Clues they asked for before that: 0, 1 (what to look for) or 2 (which piece). */
+  clues: number;
   /** What they went on to play, once they have. */
   played: { ply: number; san: string; quality: MoveClass; best: string } | null;
   /** The coach has heard about it. */
@@ -138,6 +140,8 @@ export interface GameSnapshot {
   playerColor: Color;
   status: string;
   gameOver: boolean;
+  /** "1-0", "0-1" or "½-½" once the game is over. */
+  result: string | null;
   history: string[];
   lastMove: { from: Square; to: Square } | null;
   /** from-square -> legal to-squares, only populated when it's the player's turn */
@@ -197,6 +201,8 @@ export class Game {
   };
   speech: GameSnapshot["speech"] = { status: "off", error: null };
   waiting: Waiting | null = null;
+  /** Ended by agreement or by resigning, rather than on the board. */
+  ended: "agreed" | "resigned" | null = null;
   plan: Plan | null = null;
   /** Half-moves played when a new plan was first wanted. */
   private planWanted: number | null = null;
@@ -239,10 +245,16 @@ export class Game {
     return this.chess.turn();
   }
   get isGameOver() {
-    return this.chess.isGameOver();
+    return this.ended !== null || this.chess.isGameOver();
+  }
+  /** The final score, "1-0", "0-1" or "½-½"; null while the game is on. */
+  get result(): "1-0" | "0-1" | "½-½" | null {
+    if (!this.isGameOver) return null;
+    const loser = this.ended === "resigned" ? this.playerColor : this.chess.isCheckmate() ? this.chess.turn() : null;
+    return loser === null ? "½-½" : loser === "w" ? "0-1" : "1-0";
   }
   get isPlayersTurn() {
-    return !this.chess.isGameOver() && this.chess.turn() === this.playerColor;
+    return !this.isGameOver && this.chess.turn() === this.playerColor;
   }
   legalSans() {
     return this.chess.moves();
@@ -253,6 +265,7 @@ export class Game {
     this.startFen = this.chess.fen();
     this.playerColor = color;
     this.waiting = null;
+    this.ended = null;
     this.plan = null;
     this.planWanted = null;
     this.arrows = [];
@@ -298,11 +311,32 @@ export class Game {
 
   /** The student tried a move in What if? (or had the best one revealed) while choosing their move. */
   noteTry(fen: string, t: Unsure["tried"][number], revealed: boolean) {
-    const u = this.unsure.get(fen) ?? { tried: [], revealed: null, played: null, told: false };
+    const u = this.unsureAt(fen);
     if (revealed) u.revealed = t.san;
     else if (!u.tried.some((x) => x.san === t.san)) u.tried.push(t);
+  }
+
+  /** The student asked for a clue in What if? while choosing their move. */
+  noteClue(fen: string, step: number) {
+    const u = this.unsureAt(fen);
+    u.clues = Math.max(u.clues, step);
+  }
+
+  private unsureAt(fen: string): Unsure {
+    const u = this.unsure.get(fen) ?? { tried: [], revealed: null, clues: 0, played: null, told: false };
     u.told = false;
     this.unsure.set(fen, u);
+    return u;
+  }
+
+  /** The student and the opponent stop here: a draw both agreed to, or the student resigning. */
+  end(how: "agreed" | "resigned") {
+    if (this.isGameOver) throw new Error("The game is already over.");
+    this.ended = how;
+    this.waiting = null;
+    this.arrows = [];
+    this.highlights = [];
+    this.bump();
   }
 
   /** Side to move after `ply` half-moves. */
@@ -345,6 +379,7 @@ export class Game {
     this.quality.length = Math.min(this.quality.length, target);
     this.lossCp.length = Math.min(this.lossCp.length, target);
     this.waiting = null;
+    this.ended = null;
     if (this.plan && target < this.plan.ply - PLAN_SURVIVES) this.plan = null;
     else if (this.plan) this.plan.ply = Math.min(this.plan.ply, target);
     if (this.planWanted !== null) this.planWanted = Math.min(this.planWanted, target);
@@ -447,6 +482,8 @@ export class Game {
   status(): string {
     const c = this.chess;
     const side = c.turn() === "w" ? "White" : "Black";
+    if (this.ended === "agreed") return "Draw agreed.";
+    if (this.ended === "resigned") return `You resigned. ${this.playerColor === "w" ? "Black" : "White"} wins.`;
     if (c.isCheckmate()) return `Checkmate. ${side === "White" ? "Black" : "White"} wins.`;
     if (c.isStalemate()) return "Draw by stalemate.";
     if (c.isInsufficientMaterial()) return "Draw: insufficient material.";
@@ -499,7 +536,8 @@ export class Game {
       turn: c.turn(),
       playerColor: this.playerColor,
       status: this.status(),
-      gameOver: c.isGameOver(),
+      gameOver: this.isGameOver,
+      result: this.result,
       history: c.history(),
       lastMove: this.lastMove,
       legalMoves,
@@ -534,7 +572,7 @@ export class Game {
     const c = this.chess;
     return [
       `Student plays: ${this.playerColor === "w" ? "White" : "Black"}`,
-      `Status: ${this.status()}`,
+      `Status: ${this.ended === "resigned" ? "The student resigned." : this.status()}`,
       `FEN: ${c.fen()}`,
       `Moves: ${formatMoves(c.history()) || "(none yet)"}`,
       describeOpening(this.openingStatus()),
@@ -542,8 +580,8 @@ export class Game {
       `Material: ${describeMaterial(c.fen())}`,
       "Board (White at bottom, uppercase = White):",
       c.ascii(),
-      `Legal moves for side to move: ${c.moves().join(", ") || "(none)"}`,
-      ...(c.isGameOver() ? [] : [describeContacts(c.fen()), describeStrategy(c.fen(), this.playerColor)]),
+      `Legal moves for side to move: ${(!this.ended && c.moves().join(", ")) || "(none)"}`,
+      ...(this.isGameOver ? [] : [describeContacts(c.fen()), describeStrategy(c.fen(), this.playerColor)]),
       ...(this.plan ? [`The student's plan, shown beside the board: ${this.plan.text}`] : []),
     ].join("\n");
   }

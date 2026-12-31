@@ -126,6 +126,19 @@ async function handleRewind(ply?: number) {
   await inbox.run(() => (ply === undefined ? tutor.takeback() : tutor.rewind(ply)));
 }
 
+/** Offer a draw or resign. A declined draw changes nothing, so the coach isn't told. */
+async function handleEnd(how: "draw" | "resign") {
+  if (how === "draw") {
+    const event = await tutor.offerDraw();
+    if (!event) return;
+    speech.cancelQueued();
+    await inbox.run(async () => event);
+    return;
+  }
+  speech.cancelQueued();
+  await inbox.run(() => tutor.resign());
+}
+
 async function handleHint() {
   const event = await tutor.hint();
   game.ask("Can I have a hint?");
@@ -199,6 +212,9 @@ const ExploreSchema = z.object({
   fen: z.string().max(100),
   move: z.object({ from: z.string(), to: z.string() }).optional(),
 });
+
+const ClueSchema = z.object({ fen: z.string().max(100), step: z.union([z.literal(1), z.literal(2)]) });
+const EndSchema = z.object({ how: z.enum(["draw", "resign"]) });
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const stateResult = () => ({
@@ -613,6 +629,34 @@ registerAppTool(
 
 registerAppTool(
   server,
+  "ui_clue",
+  { description: "Board UI: a clue about the best move", inputSchema: ClueSchema, _meta: appOnly },
+  async ({ fen, step }) => {
+    try {
+      const r = await tutor.clue(fen, step);
+      return { ...text(r.text), structuredContent: r as unknown as Record<string, unknown> };
+    } catch (e) {
+      return errorResult(e);
+    }
+  },
+);
+
+registerAppTool(
+  server,
+  "ui_end",
+  { description: "Board UI: offer a draw, or resign", inputSchema: EndSchema, _meta: appOnly },
+  async ({ how }) => {
+    try {
+      await handleEnd(how);
+      return stateResult();
+    } catch (e) {
+      return errorResult(e);
+    }
+  },
+);
+
+registerAppTool(
+  server,
   "ui_settings",
   { description: "Board UI: change settings", inputSchema: SettingsSchema, _meta: appOnly },
   async (s) => {
@@ -726,6 +770,14 @@ function startHttp(port: number): Promise<number> {
         if (req.method === "POST" && url.pathname === "/api/explore") {
           const { fen, move } = ExploreSchema.parse(await readJson(req));
           return send(200, await tutor.explore(fen, move));
+        }
+        if (req.method === "POST" && url.pathname === "/api/clue") {
+          const { fen, step } = ClueSchema.parse(await readJson(req));
+          return send(200, await tutor.clue(fen, step));
+        }
+        if (req.method === "POST" && url.pathname === "/api/end") {
+          await handleEnd(EndSchema.parse(await readJson(req)).how);
+          return send(200, game.snapshot());
         }
         if (req.method === "POST" && url.pathname === "/api/settings") {
           const parsed = SettingsSchema.safeParse(await readJson(req));

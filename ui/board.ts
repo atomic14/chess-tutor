@@ -16,6 +16,11 @@ const PIECE_SVG = import.meta.glob("./pieces/*.svg", { query: "?raw", import: "d
 >;
 const pieceSvg = (color: "w" | "b", type: string) => PIECE_SVG[`./pieces/${color}${type.toUpperCase()}.svg`] ?? "";
 
+interface Clue {
+  text: string;
+  square: Square | null;
+}
+
 interface Backend {
   name: string;
   pollMs: number;
@@ -29,6 +34,10 @@ interface Backend {
   settings(s: Partial<Settings>): Promise<GameSnapshot>;
   ask(text: string, s: GameSnapshot, exploring?: { ply: number; moves: string[] }): Promise<string>;
   hint(s: GameSnapshot): Promise<string>;
+  /** Offer a draw, or resign. If the draw is declined, the game just carries on. */
+  end(how: "draw" | "resign"): Promise<GameSnapshot>;
+  /** A clue about the best move: what to look for (1), then which piece (2). */
+  clue(fen: string, step: 1 | 2): Promise<Clue>;
   /** Try a move (or, without one, the best move) in any position, leaving the game alone. */
   explore(fen: string, move?: Sq): Promise<Explored>;
   /** A playable URL for one part (sentence) of a coach message's audio. */
@@ -68,6 +77,8 @@ function browserBackend(token: string): Backend {
       await call("/api/hint", {});
       return "Asked your coach for a hint.";
     },
+    end: (how) => call("/api/end", { how }),
+    clue: (fen, step) => call("/api/clue", { fen, step }),
     explore: (fen, move) => call("/api/explore", { fen, move }),
     // <audio> can't send headers, so the token goes in the query string (the server accepts either).
     // voiceKey (voice + speed) is only there so the browser's cached audio changes with the settings.
@@ -132,6 +143,8 @@ async function appBackend(): Promise<Backend> {
     settings: (s) => tool("ui_settings", s),
     ask,
     hint: (s) => ask("Can I have a hint?", s),
+    end: (how) => withSync(tool("ui_end", { how })),
+    clue: async (fen, step) => (await tool("ui_clue", { fen, step })) as unknown as Clue,
     explore: async (fen, move) => (await tool("ui_explore", { fen, move })) as unknown as Explored,
     openLink: (url) => void app.openLink({ url }).catch(() => {}),
     speechUrl: async (id, part) => {
@@ -187,6 +200,8 @@ interface Branch {
 }
 let branch: Branch | null = null;
 let playTimer: ReturnType<typeof setTimeout> | undefined;
+/** Clues given while exploring, by position: the next press gives away a little more. */
+const clues = new Map<string, { step: 1 | 2; text: string; square: Square | null }>();
 let exploreBusy = false;
 let exploreNote = "";
 /** Moves tried while exploring, by the position they were tried in. */
@@ -573,6 +588,7 @@ function render(opts: { preview?: Sq; animate?: Sq | null; thinking?: boolean } 
     el.dataset.sq = sq;
     if (lastMove && (lastMove.from === sq || lastMove.to === sq)) el.classList.add("last");
     if (selected === sq) el.classList.add("sel");
+    if (branch?.exploring && clues.get(shownFen)?.square === sq) el.classList.add("clue");
     if (hl.has(sq)) {
       el.classList.add("hl");
       el.style.setProperty("--hl", hl.get(sq)!);
@@ -623,6 +639,7 @@ function render(opts: { preview?: Sq; animate?: Sq | null; thinking?: boolean } 
   renderBrowse(s);
   renderBranch(s);
   renderWaiting(s, !!opts.thinking);
+  renderGameOver(s);
   scheduleAutoContinue();
   renderSettings(s);
 }
@@ -1007,7 +1024,7 @@ function startExploring() {
   if (!state || busy || branch) return;
   const turnAt = (ply: number) => (ply === 0 ? state!.startFen : state!.plies[ply - 1].fen).split(" ")[1];
   let ply = viewPly ?? state.plies.length;
-  if (turnAt(ply) !== state.playerColor || (viewPly === null && state.gameOver)) ply--;
+  if (turnAt(ply) !== state.playerColor || (viewPly === null && new Chess(state.fen).isGameOver())) ply--;
   while (ply > 0 && turnAt(ply) !== state.playerColor) ply--;
   if (ply < 0 || turnAt(ply) !== state.playerColor) return;
   viewPly = null;
@@ -1097,12 +1114,40 @@ async function exploreMove(move?: Sq) {
   }
 }
 
+/** Reveal the best move a step at a time: what to look for, which piece, then the move itself. */
+async function nextClue() {
+  const b = branch;
+  if (!b || exploreBusy) return;
+  const fen = branchFen(b);
+  const step = (clues.get(fen)?.step ?? 0) + 1;
+  if (step > 2) return exploreMove();
+  exploreBusy = true;
+  render();
+  try {
+    const c = await backend.clue(fen, step as 1 | 2);
+    clues.set(fen, { step: step as 1 | 2, ...c });
+    if (branch === b) exploreNote = "";
+  } catch (e) {
+    if (branch === b) exploreNote = (e as Error).message;
+  } finally {
+    exploreBusy = false;
+    if (branch === b) render();
+  }
+}
+
 /** "12.Nf3" for ply `i` of the branch. */
 function branchLabel(b: Branch, i: number): string {
   const [, turn, , , , no] = b.startFen.split(" ");
   const n = i + (turn === "b" ? 1 : 0);
   return `${Number(no) + Math.floor(n / 2)}${n % 2 === 0 ? "." : "..."}${b.plies[i].san}`;
 }
+
+/** What the reveal button offers next, by how many clues have been given. */
+const CLUE_BUTTON = [
+  ["Give me a clue", "What to look for here, without naming the piece or the move."],
+  ["Which piece?", "A bigger clue: shows which piece to move, but not where."],
+  ["Reveal best", "Gives the answer away: plays the engine's choice for you here."],
+];
 
 function renderBranch(s: GameSnapshot) {
   const b = branch;
@@ -1115,10 +1160,11 @@ function renderBranch(s: GameSnapshot) {
   const mine = branchFen(b).split(" ")[1] === s.playerColor;
   const over = new Chess(branchFen(b)).isGameOver();
   const where = b.at > 0 ? branchLabel(b, b.at - 1) : "";
+  const clue = clues.get(branchFen(b));
   $("exploring-text").textContent = b.exploring
     ? exploreBusy
       ? "Finding the best answer…"
-      : `${exploreNote || "Try any move: the real game won't change."}${where ? ` (after ${where})` : ""}`
+      : `${exploreNote || (clue && `Clue: ${clue.text.replace(/[^?]$/, "$&.")}`) || "Try any move: the real game won't change."}${where ? ` (after ${where})` : ""}`
     : `${b.title} · ${b.at} of ${b.plies.length}${where ? `: ${where}` : ""}${atEnd && b.result ? `. ${b.result}.` : ""}`;
   const play = $("line-play");
   play.classList.toggle("hidden", b.exploring);
@@ -1127,6 +1173,9 @@ function renderBranch(s: GameSnapshot) {
   $("explore-best").classList.toggle("hidden", !b.exploring || !mine || over);
   $<HTMLButtonElement>("explore-again").disabled = exploreBusy;
   $<HTMLButtonElement>("explore-best").disabled = exploreBusy;
+  const [label, tip] = CLUE_BUTTON[clue?.step ?? 0];
+  $("explore-best").textContent = label;
+  $("explore-best").dataset.tip = tip;
 
   // Side by side: every move tried from where the exploring began.
   const list = tried.get(b.startFen) ?? [];
@@ -1412,6 +1461,40 @@ async function act(fn: () => Promise<GameSnapshot>, opts: { quiet?: boolean } = 
   render({ animate: engineOpened ? state.lastMove : null });
 }
 
+/** Start again: with the same colour, or the other one. */
+function newGame(color: "w" | "b") {
+  awaitingCoach = null;
+  viewPly = null;
+  clues.clear();
+  void act(() => backend.newGame(color), { quiet: true });
+}
+
+function renderGameOver(s: GameSnapshot) {
+  $("over").classList.toggle("hidden", !s.gameOver || isBrowsing());
+  $<HTMLButtonElement>("end-game").disabled = s.gameOver || s.plies.length === 0;
+  $<HTMLButtonElement>("offer-draw").disabled = s.turn !== s.playerColor;
+  if (!s.gameOver) return;
+  const won = s.result === (s.playerColor === "w" ? "1-0" : "0-1");
+  $("over-text").textContent = won ? `You won! ${s.status}` : s.status;
+  $("play-other").textContent = `Play as ${s.playerColor === "w" ? "Black" : "White"}`;
+}
+
+/** Offer a draw or resign, and say so if the draw was declined. */
+async function endGame(how: "draw" | "resign") {
+  if (!state || busy) return;
+  closeBranch();
+  viewPly = null;
+  const after = lastCoachId(state);
+  await act(() => backend.end(how), { quiet: true });
+  if (state.gameOver) {
+    gameOverSound(state, 0.1);
+    if (state.settings.coachMode !== "ask") {
+      waitForCoach(after);
+      render();
+    }
+  } else if (how === "draw") setThinking("Your opponent turns down the draw and plays on.", false);
+}
+
 let takingBack = false;
 
 /**
@@ -1609,16 +1692,12 @@ async function poll() {
 async function main() {
   const token = new URLSearchParams(location.search).get("token");
   backend = token ? browserBackend(token) : await appBackend();
-  $("new-w").onclick = () => {
-    awaitingCoach = null;
-    viewPly = null;
-    void act(() => backend.newGame("w"), { quiet: true });
-  };
-  $("new-b").onclick = () => {
-    awaitingCoach = null;
-    viewPly = null;
-    void act(() => backend.newGame("b"), { quiet: true });
-  };
+  $("new-w").onclick = () => newGame("w");
+  $("new-b").onclick = () => newGame("b");
+  $("play-again").onclick = () => state && newGame(state.playerColor);
+  $("play-other").onclick = () => state && newGame(state.playerColor === "w" ? "b" : "w");
+  $("offer-draw").onclick = () => void endGame("draw");
+  $("resign").onclick = () => void endGame("resign");
   $("takeback").onclick = () => void takeBack();
   $("nav-start").onclick = () => goTo(0);
   $("nav-prev").onclick = () => goTo(position() - 1);
@@ -1630,7 +1709,7 @@ async function main() {
     exploreNote = "";
     goTo(0);
   };
-  $("explore-best").onclick = () => void exploreMove();
+  $("explore-best").onclick = () => void nextClue();
   $("line-play").onclick = () => {
     if (!branch) return;
     if (playTimer !== undefined) pauseLine();
@@ -1721,6 +1800,7 @@ async function main() {
   // Popover menus: one open at a time; click outside or Escape closes.
   const menus: [string, string][] = [
     ["new-game", "new-menu"],
+    ["end-game", "end-menu"],
     ["settings-btn", "settings-panel"],
   ];
   const closeMenus = () => {
@@ -1742,7 +1822,7 @@ async function main() {
   });
   $("nw-icon").innerHTML = pieceSvg("w", "k");
   $("nb-icon").innerHTML = pieceSvg("b", "k");
-  for (const id of ["new-w", "new-b"]) $(id).addEventListener("click", closeMenus);
+  for (const id of ["new-w", "new-b", "offer-draw", "resign"]) $(id).addEventListener("click", closeMenus);
   $("coach-avatar").innerHTML = pieceSvg("w", "n");
 
   const speed = $<HTMLInputElement>("speed");
