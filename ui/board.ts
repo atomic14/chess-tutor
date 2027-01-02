@@ -732,7 +732,7 @@ let mateChecked = { fen: "", mate: false };
 
 /** Is there a checkmate to find right now? Said at once, as the coach's comment can come too late. */
 function mateNow(s: GameSnapshot): boolean {
-  if (s.turn !== s.playerColor || s.settings.coachMode === "ask") return false;
+  if (s.turn !== s.playerColor || s.settings.coachMode === "ask" || s.settings.thinkFirst) return false;
   if (mateChecked.fen !== s.fen) mateChecked = { fen: s.fen, mate: hasMateInOne(s.fen) };
   return mateChecked.mate;
 }
@@ -1443,6 +1443,7 @@ function renderSettings(s: GameSnapshot) {
   }
   level.value = String(s.settings.level);
   $<HTMLSelectElement>("coach-mode").value = s.settings.coachMode;
+  $<HTMLInputElement>("think-first").checked = s.settings.thinkFirst;
   $<HTMLInputElement>("show-book").checked = s.settings.showBook;
   $<HTMLInputElement>("show-eval").checked = s.settings.showEval;
   $<HTMLSelectElement>("voice").value = s.settings.voice;
@@ -1884,6 +1885,8 @@ async function main() {
     void act(() => backend.settings({ level: Number((e.target as HTMLSelectElement).value) }));
   $<HTMLSelectElement>("coach-mode").onchange = (e) =>
     void act(() => backend.settings({ coachMode: (e.target as HTMLSelectElement).value as Settings["coachMode"] }));
+  $<HTMLInputElement>("think-first").onchange = (e) =>
+    void act(() => backend.settings({ thinkFirst: (e.target as HTMLInputElement).checked }));
   $<HTMLInputElement>("show-book").onchange = (e) =>
     void act(() => backend.settings({ showBook: (e.target as HTMLInputElement).checked }));
   $<HTMLInputElement>("show-eval").onchange = (e) =>

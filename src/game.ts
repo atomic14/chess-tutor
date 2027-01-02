@@ -63,6 +63,8 @@ export interface Waiting {
 
 export interface Settings {
   coachMode: CoachMode;
+  /** On calm turns the coach talks about the move just played and doesn't hint at the next one. */
+  thinkFirst: boolean;
   level: number;
   showBook: boolean;
   showEval: boolean;
@@ -196,6 +198,7 @@ export class Game {
   private nextQuestionId = 1;
   settings: Settings = {
     coachMode: "turn",
+    thinkFirst: false,
     level: 2,
     showBook: true,
     showEval: false,
@@ -479,6 +482,27 @@ export class Game {
     return null;
   }
 
+  /**
+   * The position has been on the board before: how often, and which of the student's moves would make it a
+   * draw at once. Null the first time.
+   */
+  private repetition(): string | null {
+    if (this.isGameOver) return null;
+    const key = (fen: string) => fen.split(" ").slice(0, 4).join(" ");
+    const seen = new Map<string, number>();
+    for (const fen of [this.startFen, ...this.chess.history({ verbose: true }).map((m) => m.after)])
+      seen.set(key(fen), (seen.get(key(fen)) ?? 0) + 1);
+    const times = seen.get(key(this.fen)) ?? 1;
+    const drawing = this.chess.moves({ verbose: true }).filter((m) => (seen.get(key(m.after)) ?? 0) >= 2);
+    const facts = [
+      ...(times > 1 ? ["this exact position has now been on the board twice; a third time is a draw"] : []),
+      ...(drawing.length ? [`a draw at once by repetition: ${drawing.map((m) => m.san).join(", ")}`] : []),
+    ];
+    return facts.length
+      ? `Repetition (counted by the server): ${facts.join(". ")}. A draw is good for the side that stands worse.`
+      : null;
+  }
+
   updateSettings(s: Partial<Settings>) {
     this.settings = { ...this.settings, ...s };
     this.bump();
@@ -583,6 +607,7 @@ export class Game {
       `Moves: ${formatMoves(c.history()) || "(none yet)"}`,
       describeOpening(this.openingStatus()),
       ...(this.evalText ? [`Engine evaluation (White's view): ${this.evalText}`] : []),
+      ...[this.repetition()].filter((r) => r !== null),
       `Material: ${describeMaterial(c.fen())}`,
       "Board (White at bottom, uppercase = White):",
       c.ascii(),

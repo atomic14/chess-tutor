@@ -98,7 +98,7 @@ async function pushToClaude(content: string, meta: Record<string, string>) {
 }
 
 const guide = (meta: Record<string, string>) =>
-  replyGuide(meta, { over: game.isGameOver, mode: game.settings.coachMode });
+  replyGuide(meta, { over: game.isGameOver, mode: game.settings.coachMode, thinkFirst: game.settings.thinkFirst });
 const inbox = new CoachInbox(pushToClaude, guide);
 
 // When the game moves on, commentary still waiting to be spoken is out of date: drop it,
@@ -190,6 +190,12 @@ const SettingsSchema = z.object({
     .optional()
     .describe(
       "When the coach hears about moves: step (a comment on the student's move before the opponent replies, then on the reply), turn (one comment per turn, after the opponent has replied), best (the board itself names the best move after each of the student's moves; the coach only explains mistakes), mistakes (only mistakes and important moments), or ask (only questions). In step/turn/best/mistakes the opponent waits after a mistake so the coach can explain first",
+    ),
+  thinkFirst: z
+    .boolean()
+    .optional()
+    .describe(
+      "Let me think first: when nothing of theirs is in danger, the coach talks about the move just played and doesn't hint at the next one",
     ),
   level: z
     .number()
@@ -456,7 +462,7 @@ server.registerTool(
     applySettings(s);
     const cur = game.settings;
     return text(
-      `Engine: ${game.engineName}, level ${cur.level} (${levelInfo(cur.level).label}). Coach mode: ${cur.coachMode}. Board shows book line: ${cur.showBook}, eval bar: ${cur.showEval}. Reading aloud: ${cur.speak ? `on (${cur.voice}, ${cur.speed}x, ${speech.status})` : "off"}.`,
+      `Engine: ${game.engineName}, level ${cur.level} (${levelInfo(cur.level).label}). Coach mode: ${cur.coachMode}. Let me think first: ${cur.thinkFirst ? "on" : "off"}. Board shows book line: ${cur.showBook}, eval bar: ${cur.showEval}. Reading aloud: ${cur.speak ? `on (${cur.voice}, ${cur.speed}x, ${speech.status})` : "off"}.`,
     );
   },
 );
@@ -504,7 +510,7 @@ server.registerTool(
         .max(160)
         .optional()
         .describe(
-          "A long-term plan you suggest to the student, in one sentence of at most 20 words. Stays beside the board until you change it. Only when an event says a plan is needed, the old one is done or no longer fits, or they ask for one. The message must say what the plan is and why: they haven't seen it before",
+          "A long-term plan you suggest to the student, in one sentence of at most 20 words. Stays beside the board until you change it. Only when an event says a plan is needed, or they ask for one: at other times it's ignored. The message must say what the plan is and why: they haven't seen it before",
         ),
       studentsOwnPlan: z
         .boolean()
@@ -521,10 +527,13 @@ server.registerTool(
         const start = l.ply === undefined ? game.fen : game.fenAt(l.ply);
         shown.push({ line: buildLine(start, l.moves, l.title, game.playerColor), fromCurrent: l.ply === undefined });
       } catch (e) {
-        problems.push(`"${l.title}": ${(e as Error).message}`);
+        problems.push(`the line "${l.title}" doesn't work: ${(e as Error).message}`);
       }
     }
+    const working = inbox.working;
     const verdict = await inbox.comment();
+    if (!verdict.show && verdict.latest === null)
+      return text("NOT shown: the student has moved on, and nothing needs a comment now. End your turn.");
     if (!verdict.show)
       return text(
         `NOT shown: the student has moved on since the event you were answering. Don't comment on the old position. Call coach_say again about this latest event instead:\n\n${verdict.latest}`,
@@ -535,7 +544,16 @@ server.registerTool(
     if (verdict.takenBack?.line) kept.push(verdict.takenBack.line);
     if (verdict.moved) game.say(message, undefined, undefined, kept);
     else game.say(message, arrows as Arrow[] | undefined, highlights as Highlight[] | undefined, kept);
-    if (plan?.trim()) game.setPlan(plan.trim(), studentsOwnPlan);
+    // A plan is for the long run: outside a conversation with the student, it only changes when one is due.
+    const newPlan = plan?.trim();
+    const planAllowed = working !== "event" || studentsOwnPlan || game.planDue() !== null;
+    if (newPlan && planAllowed) game.setPlan(newPlan, studentsOwnPlan);
+    if (newPlan && !planAllowed && newPlan !== game.plan?.text)
+      problems.push(
+        game.plan
+          ? `the plan beside the board stays "${game.plan.text}", as it isn't time for a new one`
+          : "no plan was set, as it's too early for one",
+      );
     prefetchSpeech(message);
     if (verdict.takenBack)
       return text(
@@ -543,7 +561,7 @@ server.registerTool(
       );
     return text(
       problems.length
-        ? `Shown on the board, but without these lines, which don't work: ${problems.join("; ")}. Don't repeat the message.`
+        ? `Shown on the board, except: ${problems.join("; ")}. Don't repeat the message.`
         : "Shown on the board.",
     );
   },

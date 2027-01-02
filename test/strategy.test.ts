@@ -106,3 +106,19 @@ test("shuffling pieces doesn't change the plan key; losing the queens does", () 
   assert.equal(planKey("r2q1r1k/ppp2ppp/8/8/8/8/PPP2PPP/R3QRK1 w - - 0 17", "w"), base);
   assert.notEqual(planKey("r4rk1/ppp2ppp/8/8/8/8/PPP2PPP/R4RK1 w - - 0 17", "w"), base);
 });
+
+test("the coach is told when a position repeats, and which moves would make it a draw", () => {
+  const g = new Game(new OpeningBook());
+  g.newGame("w");
+  const shuffle = ["Nf3", "Nf6", "Ng1", "Ng8"];
+  for (const m of shuffle) g.applyMove(m);
+  assert.match(g.describe(), /Repetition .*on the board twice; a third time is a draw/);
+  for (const m of shuffle.slice(0, 3)) g.applyMove(m);
+  assert.match(g.describe(), /a draw at once by repetition: Ng8/);
+  g.applyMove("Ng8");
+  assert.ok(g.isGameOver);
+  assert.doesNotMatch(g.describe(), /Repetition \(/);
+  g.newGame("w");
+  g.applyMove("e4");
+  assert.doesNotMatch(g.describe(), /Repetition \(/);
+});

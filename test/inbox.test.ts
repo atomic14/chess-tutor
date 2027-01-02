@@ -29,8 +29,8 @@ test("quick moves: the outdated comment is swapped for the newest event only", a
   assert.deepEqual(sent, ["played e4"]);
   const v = await inbox.comment();
   assert.ok(!v.show);
-  assert.match(v.latest, /move Nf3 \(good\); move Bb5 \(good\)/);
-  assert.match(v.latest, /played O-O$/);
+  assert.match(v.latest ?? "", /move Nf3 \(good\); move Bb5 \(good\)/);
+  assert.match(v.latest ?? "", /played O-O$/);
   assert.deepEqual(await inbox.comment(), { show: true, moved: false });
   assert.equal(sent.length, 1, "not sent a second time");
 });
@@ -107,7 +107,7 @@ test("once they've played another move, the old mistake isn't explained", async 
   await play("Nf3");
   const v = await inbox.comment();
   assert.ok(!v.show);
-  assert.match(v.latest, /takeback.*\n\nplayed Nf3$/);
+  assert.match(v.latest ?? "", /takeback.*\n\nplayed Nf3$/);
 });
 
 test("every event carries its rules, including one handed over in place of a comment", async () => {
@@ -121,5 +121,52 @@ test("every event carries its rules, including one handed over in place of a com
   const v = await inbox.comment();
   assert.deepEqual(sent, ["played e4\n\nrules for e4"]);
   assert.ok(!v.show);
-  assert.match(v.latest, /played Nf3\n\nrules for Nf3$/);
+  assert.match(v.latest ?? "", /played Nf3\n\nrules for Nf3$/);
+});
+
+/** Two comments come too late, so the coach is now waiting for a pause. */
+async function falling(pauseMs: number) {
+  const sent: string[] = [];
+  const inbox = new CoachInbox(async (text) => void sent.push(text), undefined, pauseMs);
+  const play = (san: string, notify = true) => inbox.run(async () => move(san, notify));
+  await play("e4");
+  await play("Nf3");
+  assert.equal((await inbox.comment()).show, false, "late once: the next event comes straight back");
+  await play("Bb5");
+  const verdict = inbox.comment();
+  await new Promise((r) => setTimeout(r, 5)); // now it's waiting
+  return { sent, inbox, play, verdict };
+}
+const within = (p: Promise<unknown>, ms: number) =>
+  Promise.race([p.then(() => true), new Promise((r) => setTimeout(r, ms, false))]);
+
+test("in fast play the coach waits for a pause, then hears about everything at once", async () => {
+  const { sent, inbox, play, verdict } = await falling(150);
+  for (const san of ["O-O", "Re1"]) {
+    assert.equal(await within(verdict, 80), false, "still playing");
+    await play(san);
+  }
+  const v = await verdict;
+  assert.ok(!v.show);
+  assert.match(v.latest ?? "", /move Bb5 .*move O-O .*played Re1$/s);
+  assert.equal((await inbox.comment()).show, true);
+  assert.equal(sent.length, 1);
+  await play("a3");
+  await play("a4");
+  assert.equal(await within(inbox.comment(), 50), true, "caught up, so late once again doesn't wait");
+});
+
+test("a mistake or a question ends the wait at once", async () => {
+  const a = await falling(60_000);
+  await a.inbox.run(async () => mistake);
+  assert.match(String(((await a.verdict) as { latest: string }).latest), /played Qxf7/);
+  const b = await falling(60_000);
+  await b.inbox.question("why?");
+  assert.deepEqual(await b.verdict, { show: false, latest: "why?" });
+  assert.equal(b.inbox.working, "question");
+  assert.equal(b.sent.length, 1, "handed over, not sent as well");
+  assert.deepEqual(await b.inbox.comment(), { show: true, moved: false });
+  const c = await falling(60_000);
+  await c.play("a3", false);
+  assert.deepEqual(await c.verdict, { show: false, latest: null }, "nothing left to comment on");
 });

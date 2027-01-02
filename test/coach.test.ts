@@ -185,6 +185,7 @@ test("trying moves in What if? tells the coach the student wasn't sure, once", a
   assert.match(ev.text, /wasn't sure what to play here. Before Bc4 they used What if\? and tried Qxf7\+/);
   assert.doesNotMatch(ev.text, /tried [^.]*e4/);
   assert.match(tutor.reviewGame(), /used What if\? before choosing:\n- 3\.Bc4: tried Qxf7\+/);
+  assert.match(tutor.reviewGame(), /First ideas in What if\?: .* sound 0 of 1 times this game/);
   const saved = tutor.profile.recent(1).unsure;
   assert.equal(saved.length, 1);
   assert.equal(saved[0].fen, BLUNDER_FEN);
@@ -204,6 +205,14 @@ test("exploring after a mistake counts for the position before it, and a reveale
   const ev = await tutor.playerMove(from, to);
   assert.equal(ev.meta.unsure, "yes");
   assert.match(ev.text, /pressed Reveal best, which showed/);
+});
+
+test("a turn is calm only when nothing of the student's is in danger", async () => {
+  await tutor.newGame("w");
+  assert.equal((await tutor.playerMove("e2", "e4")).meta.calm, "yes");
+  // Black's queen checks or takes something whatever White does here, so it's never calm.
+  await tutor.newGame("w", "4k3/8/8/8/3q4/8/P7/R3K3 w - - 0 1");
+  assert.equal((await tutor.playerMove("a2", "a3")).meta.calm, undefined);
 });
 
 test("the student's questions are kept in order with the coach's messages", async () => {

@@ -8,6 +8,10 @@ import type { CoachEvent } from "./tutor.js";
 /** How long to wait for a comment before assuming the coach isn't going to make one. */
 export const COACH_BUSY_MS = 45_000;
 
+/** In fast play the coach waits until the student has stopped for this long, but never longer than the limit. */
+export const PAUSE_MS = 4_000;
+const MAX_PAUSE_MS = 30_000;
+
 type Push = (text: string, meta: Record<string, string>) => Promise<void>;
 
 /** What to do with a message from the coach. */
@@ -19,7 +23,7 @@ export type Verdict =
       /** The comment explains a mistake the student has just taken back. */
       takenBack?: { move: string; line?: ShownLine };
     }
-  | { show: false /** The event to comment on instead. */; latest: string };
+  | { show: false /** The event to comment on instead; null if nothing needs a comment now. */; latest: string | null };
 
 export class CoachInbox {
   /** What the coach is working on, or null when it's free. */
@@ -29,6 +33,13 @@ export class CoachInbox {
   private held: CoachEvent | null = null;
   /** Short descriptions of events the coach never saw, oldest first. */
   private skipped: string[] = [];
+  private heldAt = 0;
+  /** Comments in a row that came too late. */
+  private late = 0;
+  /** A question asked while the coach waits for a pause: it goes back with the comment it was writing. */
+  private asked: CoachEvent | null = null;
+  /** Set while waiting for a pause: looks at what has happened right away. */
+  private wake: (() => void) | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private action: Promise<unknown> = Promise.resolve();
 
@@ -36,6 +47,7 @@ export class CoachInbox {
   constructor(
     private readonly push: Push,
     private readonly guide: (meta: Record<string, string>) => string = () => "",
+    private readonly pauseMs = PAUSE_MS,
   ) {}
 
   /** Run a game action from the board and pass on the event it produces. */
@@ -46,16 +58,24 @@ export class CoachInbox {
     return done;
   }
 
+  /** What the coach is working on: an event, the student's question, or nothing we sent it. */
+  get working(): "event" | "question" | null {
+    return this.current?.meta.event === "question" ? "question" : this.busy;
+  }
+
   private async deliver(ev: CoachEvent) {
     if (!ev.notify) {
       // Not worth a comment, but the game has moved on from anything held.
       this.clear();
+      this.wake?.();
       return;
     }
     if (this.busy) {
       if (ev.meta.event === "new_game") this.skipped = [];
       else if (this.held) this.skipped.push(label(this.held));
       this.held = ev;
+      this.heldAt = Date.now();
+      this.wake?.();
       return;
     }
     await this.send(ev, "event");
@@ -64,7 +84,13 @@ export class CoachInbox {
   /** Questions always go straight through; `text` includes the current position, so it replaces anything held. */
   async question(text: string, event = "question") {
     this.clear();
-    await this.send({ text, meta: { event }, notify: true }, "question");
+    const ev = { text, meta: { event }, notify: true };
+    if (this.wake) {
+      this.asked = ev;
+      this.wake();
+      return;
+    }
+    await this.send(ev, "question");
   }
 
   /** The coach has something to say: is it still about the position on the board? */
@@ -84,17 +110,49 @@ export class CoachInbox {
       return { show: true, moved: true, takenBack: { move: was.meta.move, line: was.line } };
     }
     if (this.held && this.busy !== "question") {
+      // Late once is bad luck. Late again means they're playing faster than the coach can talk.
+      if (++this.late > 1) await this.pause();
+      if (this.asked) {
+        const question = this.asked;
+        this.asked = null;
+        this.setBusy("question", question);
+        return { show: false, latest: this.withGuide(question) };
+      }
+      if (!this.held) {
+        this.setBusy(null);
+        return { show: false, latest: null };
+      }
       const latest = this.take(this.held);
       this.setBusy("event", latest);
       return { show: false, latest: this.withGuide(latest) };
     }
     // The answer to a question is still wanted after another move; the move is sent on afterwards.
+    this.late = 0;
     const next = this.held;
     this.setBusy(null);
     if (next) {
       await this.send(this.take(next), "event");
     }
     return { show: true, moved: next !== null };
+  }
+
+  /** Wait until the student stops to think. A mistake, a new game or a question ends the wait at once. */
+  private async pause() {
+    clearTimeout(this.timer);
+    const limit = Date.now() + MAX_PAUSE_MS;
+    while (this.held && !this.asked && this.held.meta.waiting !== "mistake" && this.held.meta.event !== "new_game") {
+      const left = Math.min(this.heldAt + this.pauseMs, limit) - Date.now();
+      if (left <= 0) break;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, left);
+        this.wake = () => {
+          clearTimeout(t);
+          resolve();
+        };
+      });
+      await this.action; // a move may be on its way
+    }
+    this.wake = null;
   }
 
   /** Forget held events, e.g. because the coach itself has just changed the position. */

@@ -32,6 +32,8 @@ export interface UnsureRecord {
   fen: string;
   phase: string;
   tried: string[];
+  /** How good the first move they tried was, unless they'd been shown it. */
+  first?: string;
   revealed: boolean;
   classification: string;
   best: string;
@@ -117,6 +119,26 @@ export class Profile {
       mistakes: this.data.mistakes.filter((m) => ids.has(m.game)),
       unsure: this.data.unsure.filter((u) => ids.has(u.game)),
     };
+  }
+
+  /** How often the student's first idea in What if? was sound, this game against the ones before; null without any. */
+  firstIdeas(game: string, games = 10): string | null {
+    this.load();
+    const ids = this.data.games.filter((g) => g.id !== game).slice(-games);
+    const before = new Set(ids.map((g) => g.id));
+    const score = (us: UnsureRecord[]) => {
+      // A position they took back to counts once, by what they thought of first.
+      const firsts = [...new Map([...us].reverse().map((u) => [`${u.game} ${u.fen}`, u])).values()].flatMap((u) =>
+        u.first ? [u.first] : [],
+      );
+      const sound = firsts.filter((q) => ["book", "best", "good"].includes(q)).length;
+      const best = firsts.filter((q) => ["book", "best"].includes(q)).length;
+      return { n: firsts.length, sound, best };
+    };
+    const now = score(this.data.unsure.filter((u) => u.game === game));
+    if (!now.n) return null;
+    const old = score(this.data.unsure.filter((u) => before.has(u.game)));
+    return `First ideas in What if?: the first move they tried was sound ${now.sound} of ${now.n} times this game (the best move ${now.best} times).${old.n ? ` In the games before: ${old.sound} of ${old.n}.` : ""}`;
   }
 
   /** The recurring patterns, in words, or null if there isn't enough history. */

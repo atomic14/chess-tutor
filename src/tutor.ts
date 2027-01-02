@@ -9,6 +9,7 @@ import {
   LINE_PLIES,
   type LoosePiece,
   loosePieces,
+  type MoveClass,
   type MoveReview,
   reviewMove,
   type Threat,
@@ -49,6 +50,8 @@ const TEMPTING = { max: 3, depth: 12, minLoss: 150 };
 const SWEEP = { depth: 8, fine: 50, worse: 150 };
 /** Bad moves named as wrong answers the coach's question must not invite: how many, and how bad (win chance, or centipawns). */
 const WRONG_ANSWERS = { max: 6, maxPerPiece: 3, minChances: 8, minLoss: 100, minLossWhenWinning: 300, winning: 500 };
+/** A threat worth this many centipawns needs dealing with now. */
+const SERIOUS = 150;
 const BAD = ["inaccuracy", "mistake", "blunder"];
 const PIECE_VALUE: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const SIDE = (c: Color) => (c === "w" ? "White" : "Black");
@@ -66,6 +69,12 @@ function describeTries(u: Unsure): string {
       : []),
     ...(u.revealed ? [`pressed Reveal best, which showed ${u.revealed}`] : []),
   ].join(" and ");
+}
+
+/** How good the first move they thought of was; null if they were shown it. */
+function firstIdea(u: Unsure): MoveClass | undefined {
+  const first = u.tried[0];
+  return first && first.san !== u.revealed ? first.quality : undefined;
 }
 
 /** How much to give away, by how often the student has already missed it or asked. */
@@ -262,7 +271,11 @@ export class Tutor {
       const justLeftBook = wasInBook && !g.openingStatus().inBook;
       const speakUp = critical !== null || doubt !== null;
       const event = withDoubt(this.moveEvent(moveNo, played, reply, loose, threat, justLeftBook, null, extra, speakUp));
-      return plan ? { ...event, meta: { ...event.meta, plan: "needed" } } : event;
+      const calm = this.calm(critical, loose, threat);
+      return {
+        ...event,
+        meta: { ...event.meta, ...(plan ? { plan: "needed" } : {}), ...(calm ? { calm: "yes" } : {}) },
+      };
     });
   }
 
@@ -279,6 +292,7 @@ export class Tutor {
         fen,
         phase: readStrategy(fen).phase,
         tried: u.tried.map((t) => t.san),
+        ...(firstIdea(u) ? { first: firstIdea(u) } : {}),
         revealed: u.revealed !== null,
         classification: r.classification,
         best: r.bestSan,
@@ -337,7 +351,12 @@ export class Tutor {
       const mode = g.settings.coachMode;
       return {
         text: lines.join("\n"),
-        meta: { event: "opponent_move", move: reply.san, ...(plan ? { plan: "needed" } : {}) },
+        meta: {
+          event: "opponent_move",
+          move: reply.san,
+          ...(plan ? { plan: "needed" } : {}),
+          ...(this.calm(critical, loose, threat) ? { calm: "yes" } : {}),
+        },
         notify:
           mode === "step" ||
           (mode === "best" && g.isGameOver) ||
@@ -460,6 +479,7 @@ export class Tutor {
     const [l0, l1] = a.lines;
     const fmt = (s: typeof l0.score) => formatWhiteScore(s, a.fen);
     if (l0.score.mate !== null && l0.score.mate > 0) {
+      if (g.settings.thinkFirst) return null; // theirs to find
       // Several ways to mate: only worth a word if one of them is mate in 1.
       if (l1.score.mate !== null && l1.score.mate > 0 && l0.score.mate > 1) return null;
       return `Critical moment: the student has a forced mate in ${l0.score.mate}, starting ${l0.san}. Don't give it away; a nudge to look at checks suits.`;
@@ -653,7 +673,7 @@ export class Tutor {
   /** Ask the coach for a long-term plan if the student needs one, on a calm turn if there is one soon. */
   private planRequest(critical: string | null, threat: Threat | null): string | null {
     if (critical !== null || !this.game.isPlayersTurn) return null;
-    const due = this.game.planRequest(threat === null || threat.gainCp < 150);
+    const due = this.game.planRequest(threat === null || threat.gainCp < SERIOUS);
     return due && `Plan needed: ${due}.`;
   }
 
@@ -776,6 +796,8 @@ export class Tutor {
         );
       }
     }
+    const first = this.profile.firstIdeas(g.gameId);
+    if (first) lines.push("", first);
     const tally = new Map<string, number>();
     for (const r of [...bad.map((x) => x.r), ...g.retried.map((x) => x.review)])
       for (const m of new Set([...r.motifs, ...r.missed.map((x) => `missed ${x}`)]))
@@ -800,6 +822,18 @@ export class Tutor {
 
   // ---- what to tell the coach ---------------------------------------------------
 
+  /** Nothing of the student's is in danger, so they can be left to think for themselves. */
+  private calm(critical: string | null, loose: LoosePiece[], threat: Threat | null): boolean {
+    const g = this.game;
+    return (
+      g.isPlayersTurn &&
+      critical === null &&
+      !new Chess(g.fen).isCheck() &&
+      !loose.some((p) => p.color === g.playerColor) &&
+      (threat === null || threat.gainCp < SERIOUS)
+    );
+  }
+
   /** Worth waking the coach for after the opponent's move, in "mistakes" mode. */
   private important(loose: LoosePiece[], threat: Threat | null, justLeftBook: boolean): boolean {
     const g = this.game;
@@ -807,7 +841,7 @@ export class Tutor {
       g.isGameOver ||
       loose.some((p) => p.color === g.playerColor) ||
       (loose.some((p) => p.color !== g.playerColor) && g.isPlayersTurn) || // a free piece to spot
-      (threat !== null && threat.gainCp >= 150) ||
+      (threat !== null && threat.gainCp >= SERIOUS) ||
       justLeftBook
     );
   }
